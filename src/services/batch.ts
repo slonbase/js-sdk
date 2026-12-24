@@ -1,5 +1,5 @@
-import { hasFiles, isFile, isFormData, normalizeOptions, serializeQuery, withBody } from "../internal.js";
-import type { AnyObject, BodyParams, RecordOptions, SendOptions } from "../types.js";
+import { hasFiles, isFile, isFormData, normalizeOptions, joined, serializeQuery, withBody } from "../internal.js";
+import type { AnyObject, BodyParams, RecordOptions, SendOptions, UpsertOptions } from "../types.js";
 import { BaseService, encode } from "./base.js";
 
 interface BatchRequest {
@@ -55,9 +55,9 @@ export class SubBatchService {
     this.add("PATCH", `/${encode(id)}`, body, options);
   }
 
-  /** Updates the record with the body's `id`, or creates one. */
-  upsert(body: BodyParams = {}, options?: RecordOptions): void {
-    this.add("PUT", "", body, options);
+  /** Updates the record with the body's `id`, or the `onConflict` fields, or creates one. */
+  upsert(body: BodyParams = {}, options: UpsertOptions = {}): void {
+    this.add("PUT", "", body, { ...options, onConflict: joined(options.onConflict) });
   }
 
   delete(id: string, options?: SendOptions): void {

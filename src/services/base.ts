@@ -40,7 +40,7 @@ export abstract class CrudService<M> extends BaseService {
   async getFirstListItem<T = M>(filter: string, options: ListOptions = {}): Promise<T> {
     const result = await this.getList<T>(1, 1, {
       // (so that looking up two different things doesn't cancel the first)
-      requestKey: `first ${this.baseCrudPath} ${filter}`,
+      requestKey: this.client._autoKey(`first ${this.baseCrudPath} ${filter}`),
       skipTotal: true,
       filter,
       ...options,

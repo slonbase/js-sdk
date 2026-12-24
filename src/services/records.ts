@@ -1,17 +1,25 @@
 import { Slonbase } from "../client.js";
 import { SlonbaseError } from "../errors.js";
-import { normalizeOptions, onAbort } from "../internal.js";
+import { joined, normalizeOptions, onAbort } from "../internal.js";
 import { BaseAuthStore } from "../stores/base.js";
 import { getTokenPayload, isTokenExpired } from "../token.js";
 import type {
+  AggregateOptions,
+  AggregateResult,
   AnyObject,
   AuthMethodsList,
   AuthOptions,
   BodyParams,
   CommonOptions,
+  GeoPoint,
+  HistoryEntry,
+  HistoryOptions,
+  ImportOptions,
+  ImportResult,
   ListResult,
   OAuth2AuthConfig,
   OTPResponse,
+  PagedOptions,
   RecordAuthResponse,
   RecordFullListOptions,
   RecordListOptions,
@@ -19,9 +27,11 @@ import type {
   RecordOptions,
   RecordSubscribeOptions,
   RecordSubscription,
+  SearchOptions,
   UnsubscribeFunc,
+  UpsertOptions,
 } from "../types.js";
-import { CrudService, encode, withBody } from "./base.js";
+import { CrudService, encode, notFound, withBody } from "./base.js";
 import { RealtimeService } from "./realtime.js";
 
 /** The records of one collection: reading, writing, listening and signing in. */
@@ -93,14 +103,7 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
   /** Changes a record. When it is the signed-in one, `authStore.record` changes with it. */
   override async update<T = M>(id: string, body?: BodyParams, options?: RecordOptions): Promise<T> {
     const record = await super.update<T>(id, body, options);
-    const { authStore } = this.client;
-    const current = authStore.record;
-    if (current && this.isSignedIn(id)) {
-      const updated = record as AnyObject;
-      const merged: AnyObject = { ...current, ...updated };
-      if (current.expand || updated.expand) merged.expand = { ...current.expand, ...updated.expand };
-      authStore.save(authStore.token, merged as RecordModel);
-    }
+    this.keepSignedIn(id, record as AnyObject);
     return record;
   }
 
@@ -109,6 +112,159 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
     await super.delete(id, options);
     if (this.isSignedIn(id)) this.client.authStore.clear();
     return true;
+  }
+
+  // --- what slonbase adds ----------------------------------------------------------------------
+
+  /**
+   * Updates the record with the body's `id`, or creates one. With `onConflict`, the record is
+   * found by the fields of a unique index instead: `upsert({ sku, price }, { onConflict: "sku" })`.
+   * Unlike a create, it doesn't cancel another one that is running. Needs slonbase 2.8.
+   */
+  async upsert<T = M>(body: BodyParams, options: UpsertOptions = {}): Promise<T> {
+    const record = await this.client.send(this.baseCrudPath, {
+      method: "PUT",
+      body,
+      requestKey: null,
+      ...options,
+      onConflict: joined(options.onConflict),
+    });
+    if (record?.id) this.keepSignedIn(record.id, record);
+    return record;
+  }
+
+  /**
+   * Counts, sums, averages and extremes, calculated by the database over the records the caller
+   * may list. Needs slonbase 2.8.
+   *
+   * ```js
+   * aggregate({ aggregate: ["count()", "sum(amount) as total"], groupBy: "status", sort: "-total" })
+   * ```
+   */
+  aggregate<T = AnyObject>(options: AggregateOptions = {}): Promise<AggregateResult<T>> {
+    const aggregate = joined(options.aggregate);
+    const groupBy = joined(options.groupBy);
+    const path = `${this.baseCollectionPath}/aggregate`;
+    return this.client.send(path, {
+      method: "GET",
+      // (so that the different figures of a dashboard don't cancel each other)
+      requestKey: this.client._autoKey(`aggregate ${path} ${aggregate} ${groupBy}`),
+      ...options,
+      aggregate,
+      groupBy,
+    });
+  }
+
+  /**
+   * Full-text search, the best match first. `in` names the fields of a full-text index of the
+   * collection. The text can be what a user typed: quotes make a phrase, `or` an alternative and
+   * `-` leaves a word out. Needs slonbase 2.8.
+   *
+   * ```js
+   * search('quick -brown "fox jumps"', { in: ["title", "body"], filter: "draft = false" })
+   * ```
+   */
+  search<T = M>(text: string, options: SearchOptions): Promise<ListResult<T>> {
+    const { page, perPage, in: fields, filter, ...rest } = options ?? {};
+    if (!fields?.length) throw new TypeError("`in` must name the fields of a full-text index.");
+    // (a backslash means nothing in a search, and a filter can't end a text with one)
+    const words = String(text).replaceAll("\\", " ");
+    const match = this.client.filter("fts({:fields}, {:words}) = true", { fields: joined(fields), words });
+    return this.getList<T>(page, perPage, {
+      sort: "-@rank",
+      requestKey: this.client._autoKey(`search ${this.baseCrudPath}`),
+      ...rest,
+      filter: and(match, filter),
+    });
+  }
+
+  /**
+   * The records closest to a vector or a place first, by a `vector`, `geoPoint` or `geography`
+   * field. A place is `{ lon, lat }` or `[lon, lat]`. `sort` orders those at the same distance.
+   * Needs slonbase 2.8.
+   */
+  nearest<T = M>(
+    field: string,
+    target: ArrayLike<number> | GeoPoint,
+    options: PagedOptions = {},
+  ): Promise<ListResult<T>> {
+    const { page, perPage, sort, ...rest } = options;
+    const numbers = "lon" in target ? [target.lon, target.lat] : Array.from(target as ArrayLike<number>);
+    if (numbers.length === 0 || !numbers.every((n) => typeof n === "number" && Number.isFinite(n))) {
+      throw new TypeError("`target` must be a list of numbers, or a place with `lon` and `lat`.");
+    }
+    // (the database keeps vectors with 9 digits at most: more only make the address longer)
+    const shown = numbers.length > 2 ? numbers.map((n) => Number(n.toPrecision(9))) : numbers;
+    const nearest = `@nearest(${field},[${shown.join(",")}])`;
+    return this.getList<T>(page, perPage, {
+      requestKey: this.client._autoKey(`nearest ${this.baseCrudPath} ${field}`),
+      ...rest,
+      sort: sort ? `${nearest},${sort}` : nearest,
+    });
+  }
+
+  /**
+   * The changes of a record, the newest first, with who made them. The collection must have
+   * `history` turned on. Needs slonbase 2.8.
+   */
+  async getHistory<T = M>(id: string, options: HistoryOptions = {}): Promise<ListResult<HistoryEntry<T>>> {
+    if (!id) throw notFound(this.client.buildURL(this.baseCrudPath + "/"));
+    return this.client.send(`${this.baseCrudPath}/${encode(id)}/history`, { method: "GET", ...options });
+  }
+
+  /**
+   * Signs a record out on every device: all its tokens stop working. For the record itself, which
+   * signs this client out too, or a superuser. Needs slonbase 2.3.
+   */
+  async revokeTokens(id: string, options?: CommonOptions): Promise<boolean> {
+    if (!id) throw notFound(this.client.buildURL(this.baseCrudPath + "/"));
+    await this.client.send(`${this.baseCrudPath}/${encode(id)}/revoke-tokens`, { method: "POST", ...options });
+    if (this.isSignedIn(id)) this.client.authStore.clear();
+    return true;
+  }
+
+  /**
+   * Loads many records at once, for superusers: a list of records, or CSV or NDJSON as a text, a
+   * file or a stream. Rows that fail are listed in the answer, and the others are loaded unless
+   * `atomic` is set. API rules and hooks don't run. Needs slonbase 2.8.
+   */
+  async importRecords(
+    data: AnyObject[] | string | Blob | ReadableStream | ArrayBuffer | ArrayBufferView,
+    options: ImportOptions = {},
+  ): Promise<ImportResult> {
+    const isList = Array.isArray(data);
+    const format = isList ? "ndjson" : options.format;
+    if (!format) throw new TypeError('`format` must be "csv" or "ndjson".');
+    const body = isList ? data.map((record) => JSON.stringify(record)).join("\n") : data;
+    const isStream = typeof ReadableStream !== "undefined" && body instanceof ReadableStream;
+    return this.client.send(`${this.baseCollectionPath}/import`, {
+      method: "POST",
+      requestKey: null,
+      ...(isStream && { duplex: "half" }),
+      ...options,
+      headers: {
+        "Content-Type": format === "csv" ? "text/csv" : "application/x-ndjson",
+        ...normalizeOptions(options).headers,
+      },
+      format,
+      body,
+    });
+  }
+
+  /** Runs a materialized view's query again, for superusers. Needs slonbase 2.8. */
+  async refresh(options?: CommonOptions): Promise<boolean> {
+    await this.client.send(`${this.baseCollectionPath}/refresh`, { method: "POST", ...options });
+    return true;
+  }
+
+  /** Puts the new values of a record in `authStore.record`, when it is the signed-in one. */
+  private keepSignedIn(id: string, updated: AnyObject): void {
+    const { authStore } = this.client;
+    const current = authStore.record;
+    if (!current || !this.isSignedIn(id)) return;
+    const merged: AnyObject = { ...current, ...updated };
+    if (current.expand || updated.expand) merged.expand = { ...current.expand, ...updated.expand };
+    authStore.save(authStore.token, merged as RecordModel);
   }
 
   private isSignedIn(id: string): boolean {
@@ -358,6 +514,11 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
     };
     client._keepAlive = keepAlive;
   }
+}
+
+/** Both conditions. (On lines of their own: a filter may end in a comment.) */
+function and(first: string, second?: string): string {
+  return second?.trim() ? `${first} && (${second}\n)` : first;
 }
 
 function openPopup(): Window | null {

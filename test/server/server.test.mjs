@@ -179,7 +179,7 @@ test("the services of an installation", async () => {
   assert.ok(sql.status === 403 || sql.rows?.[0]?.[0] === "1", JSON.stringify(sql));
 });
 
-test("the README's request to another endpoint, and its field errors", async (t) => {
+test("send() to any endpoint, and field errors", async (t) => {
   const orders = uid("orders");
   await root.collections.create({
     name: orders, type: "base", ...open,

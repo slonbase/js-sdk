@@ -32,9 +32,8 @@ Without a build step, load the file for a script tag, which defines `Slonbase`:
 <script src="https://cdn.jsdelivr.net/npm/slonbase@0.1"></script>
 ```
 
-> **Version 0.1** covers the core: records, sign-in, files, batches and realtime. Methods for
-> upserts by a unique index, aggregates, search and record history come next; until then, reach any
-> endpoint with [`sb.send()`](#any-other-endpoint). It is tested with slonbase 2.8.
+> Before 1.0, a minor version can change the API: see the [changelog](CHANGELOG.md). It is tested
+> with slonbase 2.8.
 
 ## Records
 
@@ -65,6 +64,56 @@ await batch.send();
 
 The address of a file: `sb.files.getURL(record, record.cover, { thumb: "100x100" })`.
 
+Create or update, matched by the fields of a unique index (or by `id`, without `onConflict`):
+
+```js
+await sb.collection("products").upsert({ sku: "A-100", price: 12 }, { onConflict: "sku" });
+```
+
+### Search, nearest and totals
+
+These run in PostgreSQL, over the records the caller may list, and take a `filter` too.
+
+```js
+// full-text search, the best match first; needs a full-text index of these fields
+await posts.search('quick -brown "fox jumps"', { in: ["title", "body"], perPage: 10 });
+
+// the closest first: a vector field and an embedding, or a place
+await sb.collection("docs").nearest("embedding", vector, { perPage: 10 });
+await sb.collection("shops").nearest("location", { lon: 23.32, lat: 42.69 });
+
+// totals
+const { items } = await sb.collection("orders").aggregate({
+  aggregate: ["count()", "sum(amount) as total"],
+  groupBy: ["status", "date_trunc(month, created)"],
+  sort: "-total",
+}); // [{ status: "paid", created: "2030-01-01 00:00:00.000Z", count: 12, total: 940 }]
+```
+
+A long vector makes a long address (about 20 KB for 1536 numbers), which a proxy in front of the
+server may refuse until its limit is raised.
+
+### History
+
+```js
+const { items } = await sb.collection("invoices").getHistory("RECORD_ID");
+// [{ action: "update", created, actor, before: { total: 1 }, after: { total: 2 } }, ...]
+```
+
+The collection must have `history` turned on, whose rule says who may read it.
+
+### For superusers
+
+```js
+const result = await posts.importRecords([{ title: "One" }, { title: "Two" }]);
+await posts.importRecords(csvFile, { format: "csv", atomic: true });
+// { imported, failed, errors: [{ row, data }] }
+
+await sb.collection("monthly_totals").refresh(); // a materialized view
+```
+
+An import runs no hooks or API rules.
+
 ## Signing in
 
 ```js
@@ -80,6 +129,7 @@ sb.authStore.record;  // who is signed in, or null
 sb.authStore.isValid;
 sb.authStore.onChange((token, record) => {});
 sb.authStore.clear(); // sign out
+await users.revokeTokens(sb.authStore.record.id); // or on every device
 ```
 
 Browsers keep the sign-in in local storage. For another place, pass a store:
@@ -104,11 +154,17 @@ program can use an API key (Settings → Team): `sb.authStore.save(process.env.S
 ```js
 await sb.collection("posts").subscribe("RECORD_ID", (e) => {});
 await sb.collection("posts").subscribe("*", (e) => {}, { filter: 'status = "live"' });
-await sb.realtime.subscribe("custom/room-1", (message) => {});
 
 await sb.collection("posts").unsubscribe();
 
 sb.realtime.onReconnect = () => reload();
+```
+
+Topics of your own carry messages that SQL or a hook sends. The server's settings say who may
+receive them:
+
+```js
+const stop = await sb.topic("room-1").subscribe((message) => {});
 ```
 
 A lost connection comes back by itself. Events from the time between aren't sent again, so load your
@@ -154,10 +210,7 @@ const post = await sb.collection<Post>("posts").getOne("RECORD_ID");
 parameters:
 
 ```js
-const { items } = await sb.send("/api/collections/orders/aggregate", {
-  groupBy: "status",
-  aggregate: "count(),sum(amount) as total",
-});
+const report = await sb.send("/my/report", { method: "POST", body: { year: 2030 }, lang: "en" });
 ```
 
 ## Moving from PocketBase

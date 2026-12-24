@@ -43,6 +43,79 @@ export interface RecordOptions extends CommonOptions {
 export interface RecordListOptions extends ListOptions, RecordOptions {}
 export interface RecordFullListOptions extends FullListOptions, RecordOptions {}
 
+export interface UpsertOptions extends RecordOptions {
+  /** The fields of the unique index to match by, in place of the `id`. */
+  onConflict?: string | string[];
+}
+
+/** The options of a list, with its page among them. */
+export interface PagedOptions extends RecordListOptions {
+  page?: number;
+  perPage?: number;
+}
+
+export interface SearchOptions extends PagedOptions {
+  /** The fields to search: all those of a full-text index, in any order. */
+  in: string | string[];
+}
+
+export interface AggregateOptions extends SendOptions {
+  /** What to calculate, such as `count()` (the default) or `sum(amount) as total`. */
+  aggregate?: string | string[];
+  /** Up to 5 fields, `date_trunc(month, created)` or `date_bin(15 minutes, created)`. */
+  groupBy?: string | string[];
+  filter?: string;
+  /** Names of the answer's columns, `-` for descending. */
+  sort?: string;
+  page?: number;
+  perPage?: number;
+}
+
+export interface AggregateResult<T = AnyObject> {
+  page: number;
+  perPage: number;
+  items: T[];
+}
+
+export interface HistoryOptions extends CommonOptions {
+  page?: number;
+  perPage?: number;
+}
+
+/** One change of a record. */
+export interface HistoryEntry<T = RecordModel> {
+  id: number;
+  action: "create" | "update" | "delete";
+  created: string;
+  /** Who made it; `null` when nobody was signed in. */
+  actor: AnyObject | null;
+  /** The record before the change; `null` for a create. */
+  before: Partial<T> | null;
+  /** The record after the change; `null` for a delete. */
+  after: Partial<T> | null;
+}
+
+export interface ImportOptions extends SendOptions {
+  /** What a text, a file or a stream holds. A list of records needs none. */
+  format?: "csv" | "ndjson";
+  /** Loads nothing if any row fails. */
+  atomic?: boolean;
+  /** Sends realtime events for the new records. */
+  realtime?: boolean;
+}
+
+export interface ImportResult {
+  imported: number;
+  failed: number;
+  /** The first 1000 rows that failed, counted from 1. */
+  errors: { row: number; data: Record<string, { code: string; message: string }> }[];
+}
+
+export interface GeoPoint {
+  lon: number;
+  lat: number;
+}
+
 export interface RecordSubscribeOptions extends SendOptions {
   fields?: string;
   filter?: string;

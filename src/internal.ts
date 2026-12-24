@@ -48,6 +48,11 @@ export function serializeQuery(query: AnyObject): string {
   return parts.join("&");
 }
 
+/** A list as the text with commas that the API takes. */
+export function joined(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value.join(",") : value;
+}
+
 /** A date as the API writes it: `2030-01-02 03:04:05.678Z`. */
 export function formatDate(date: Date): string {
   return date.toISOString().replace("T", " ");

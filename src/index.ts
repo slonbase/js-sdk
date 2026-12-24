@@ -17,6 +17,7 @@ export { FileService } from "./services/files.js";
 export { RealtimeService } from "./services/realtime.js";
 export type { EventSourceConstructor, EventSourceLike } from "./services/realtime.js";
 export { RecordService } from "./services/records.js";
+export { TopicService } from "./services/topics.js";
 export { BackupService, CronService, HealthService, LogService, SettingsService, SQLService } from "./services/system.js";
 export type { BackupFileInfo, CronJob, HealthCheckResponse, HourlyStats, SQLResult } from "./services/system.js";
 export type * from "./types.js";

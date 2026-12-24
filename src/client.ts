@@ -5,6 +5,7 @@ import { CollectionService } from "./services/collections.js";
 import { FileService } from "./services/files.js";
 import { RealtimeService, type EventSourceConstructor } from "./services/realtime.js";
 import { RecordService } from "./services/records.js";
+import { TopicService } from "./services/topics.js";
 import { BackupService, CronService, HealthService, LogService, SettingsService, SQLService } from "./services/system.js";
 import { BaseAuthStore } from "./stores/base.js";
 import { LocalAuthStore } from "./stores/local.js";
@@ -92,6 +93,14 @@ export class Slonbase {
     return new RecordService<T>(this, idOrName);
   }
 
+  /**
+   * Messages on a realtime topic of your own, sent by SQL or a hook. The server's settings say
+   * who may receive them. Needs slonbase 2.8.
+   */
+  topic<T = any>(name: string): TopicService<T> {
+    return new TopicService<T>(this, name);
+  }
+
   /** Several creates, updates, upserts and deletes that all apply, or none. */
   createBatch(): BatchService {
     return new BatchService(this);
@@ -99,7 +108,8 @@ export class Slonbase {
 
   /**
    * Whether starting a request cancels one with the same method and path that has no answer yet.
-   * It is on by default; `requestKey` sets it for a single request.
+   * It is on by default. For a single request, `requestKey` gives a key of its own, which works
+   * with this off too, and `null` turns it off.
    */
   autoCancellation(enable: boolean): this {
     this.autoCancel = enable;
@@ -231,6 +241,11 @@ export class Slonbase {
     }
   }
 
+  /** @internal A key for one kind of request, unless cancelling is off. */
+  _autoKey(key: string): string | undefined {
+    return this.autoCancel ? key : undefined;
+  }
+
   /** @internal Lets something other than a request be cancelled by its key. */
   _track(key: string, controller: AbortController): () => void {
     this.cancelRequest(key);
@@ -264,10 +279,13 @@ function filterValue(value: unknown): string {
   if (value === null || value === undefined) return "null";
   if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
   const text = value instanceof Date ? formatDate(value) : typeof value === "string" ? value : JSON.stringify(value);
-  // In a filter `\\'` is a quote and nothing escapes a backslash, so a text that ends with one would
-  // leave its quotes open, and the next value could add conditions of its own.
+  // What is written must end where it should whether or not a server takes a backslash before
+  // another one as an escape. That needs an odd number of them before a quote within the text,
+  // and none before the last one.
   if (text.endsWith("\\")) {
     throw new TypeError("A filter can't hold a text that ends with a backslash.");
   }
-  return `'${text.replace(/'/g, "\\'")}'`;
+  const quote = text.includes("'") && !text.includes('"') ? '"' : "'";
+  const escaped = text.replace(quote === "'" ? /(\\*)'/g : /(\\*)"/g, `$1$1\\${quote}`);
+  return quote + escaped + quote;
 }

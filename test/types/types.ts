@@ -38,3 +38,18 @@ export function errors(error: unknown) {
   if (error instanceof ClientResponseError) return error.fieldErrors.title?.message;
   return new SlonbaseError().status;
 }
+
+export async function features() {
+  const posts = sb.collection<Post>("posts");
+  const post: Post = await posts.upsert({ title: "a" }, { onConflict: ["title"] });
+  const found: ListResult<Post> = await posts.search("a", { in: "title", fields: "id", perPage: 5 });
+  // @ts-expect-error it must say what to search in
+  posts.search("a", {});
+  await posts.nearest("v", new Float32Array(3), { perPage: 1 });
+  await posts.nearest("loc", { lon: 1, lat: 2 });
+  const { items } = await posts.aggregate<{ status: string; total: number }>({ aggregate: ["sum(n) as total"] });
+  const history = await posts.getHistory("id");
+  const stop = await sb.topic<{ text: string }>("room").subscribe((message) => message.text.trim());
+  await stop();
+  return [post, found, items[0]!.total.toFixed(), history.items[0]!.after?.title?.trim()];
+}

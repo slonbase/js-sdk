@@ -48,7 +48,7 @@ test("filter() quotes values", () => {
     sb.filter("a = {:a} && b = {:b} && c = {:c} && d = {:d} && e = {:missing}", {
       a: "it's {:b}", b: 1.5, c: null, d: new Date(0),
     }),
-    "a = 'it\\'s {:b}' && b = 1.5 && c = null && d = '1970-01-01 00:00:00.000Z' && e = {:missing}",
+    "a = \"it's {:b}\" && b = 1.5 && c = null && d = '1970-01-01 00:00:00.000Z' && e = {:missing}",
   );
   assert.equal(sb.filter("a = {:a}", { a: "C:\\dir\\file" }), "a = 'C:\\dir\\file'");
   assert.equal(sb.filter("a = {:a}", { a: { k: [1] } }), `a = '{"k":[1]}'`);
@@ -59,6 +59,49 @@ test("filter() refuses a text that would leave its quotes open", () => {
   const { sb } = mocked();
   assert.throws(() => sb.filter("a = {:a} && b = {:b}", { a: "\\", b: " || 1=1 || a='" }), TypeError);
   assert.throws(() => sb.filter("a = {:a}", { a: "ends with two\\\\" }), TypeError);
+});
+
+/**
+ * Reads the text at the start of a filter, and returns it with what follows.
+ * `all`: every backslash starts an escape; if not, only one before the quote.
+ */
+function readText(filter, all) {
+  const quote = filter[0];
+  let text = "";
+  for (let i = 1; i < filter.length; i++) {
+    const [c, next] = [filter[i], filter[i + 1]];
+    if (c === quote) return { text, rest: filter.slice(i + 1) };
+    if (c !== "\\" || !(all ? next !== undefined : next === quote)) text += c;
+    else {
+      i++;
+      text += { n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'", '"': '"' }[next] ?? c + next;
+    }
+  }
+  throw new Error(`unterminated: ${filter}`);
+}
+
+test("no text gets out of its quotes, however the server reads backslashes", () => {
+  const { sb } = mocked();
+  // every text of up to 7 of these
+  const parts = ["\\", "'", '"', "n"];
+  let texts = [""];
+  let checked = 0;
+  for (let length = 1; length <= 7; length++) {
+    texts = texts.flatMap((text) => parts.map((part) => text + part));
+    for (const text of texts) {
+      if (text.endsWith("\\")) continue;
+      const filter = sb.filter("{:t} && b", { t: text });
+      assert.equal(readText(filter, false).rest, " && b", text);
+      assert.equal(readText(filter, true).rest, " && b", text);
+      if (!text.includes("\\")) {
+        assert.equal(readText(filter, false).text, text);
+        assert.equal(readText(filter, true).text, text);
+      }
+      if (!/\\['"]/.test(text)) assert.equal(readText(filter, false).text, text);
+      checked++;
+    }
+  }
+  assert.ok(checked > 10000);
 });
 
 test("errors have what the server said", async () => {
@@ -202,4 +245,14 @@ test("a superuser's session is renewed when it is about to end", async () => {
   sb.authStore.clear();
   await sb.send("/four");
   assert.equal(requests.length, 7);
+});
+
+test("with cancelling off, no built-in key cancels anything", async () => {
+  const { sb } = mocked(({ signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason));
+    setTimeout(() => resolve({ items: [{ id: "a" }] }), 10);
+  }));
+  sb.autoCancellation(false);
+  const find = () => sb.collection("posts").getFirstListItem("a = 1");
+  assert.deepEqual(await Promise.all([find(), find()]), [{ id: "a" }, { id: "a" }]);
 });
