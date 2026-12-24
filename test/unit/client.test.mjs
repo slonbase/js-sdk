@@ -55,6 +55,19 @@ test("filter() quotes values", () => {
   assert.equal(sb.filter("a = {:toString}", {}), "a = {:toString}");
 });
 
+test("filter() writes numbers without an exponent", () => {
+  const { sb } = mocked();
+  for (const [number, text] of [
+    [0, "0"], [-1.5, "-1.5"], [1e-7, "0.0000001"], [-1.25e-9, "-0.00000000125"],
+    [1e21, "1000000000000000000000"], [-1.5e22, "-15000000000000000000000"], [123456789012, "123456789012"],
+  ]) {
+    assert.equal(sb.filter("{:n}", { n: number }), text);
+    assert.equal(Number(text), number);
+  }
+  assert.throws(() => sb.filter("{:n}", { n: NaN }), TypeError);
+  assert.throws(() => sb.filter("{:n}", { n: -Infinity }), TypeError);
+});
+
 test("filter() refuses a text that would leave its quotes open", () => {
   const { sb } = mocked();
   assert.throws(() => sb.filter("a = {:a} && b = {:b}", { a: "\\", b: " || 1=1 || a='" }), TypeError);

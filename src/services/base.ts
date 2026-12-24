@@ -1,14 +1,14 @@
 import type { Slonbase } from "../client.js";
 import { SlonbaseError } from "../errors.js";
 import { encode, withBody } from "../internal.js";
-import type { BodyParams, CommonOptions, FullListOptions, ListOptions, ListResult } from "../types.js";
+import type { AnyObject, CommonOptions, FullListOptions, ListOptions, ListResult } from "../types.js";
 
 export abstract class BaseService {
-  constructor(readonly client: Slonbase) {}
+  constructor(readonly client: Slonbase<any>) {}
 }
 
 /** Listing, reading and writing, as records and collections have it. */
-export abstract class CrudService<M> extends BaseService {
+export abstract class CrudService<M, Create = AnyObject, Update = AnyObject> extends BaseService {
   /** Where the items are, such as `/api/collections`. */
   abstract get baseCrudPath(): string;
 
@@ -55,11 +55,11 @@ export abstract class CrudService<M> extends BaseService {
     return this.client.send(`${this.baseCrudPath}/${encode(id)}`, { method: "GET", ...options });
   }
 
-  create<T = M>(body?: BodyParams, options?: CommonOptions): Promise<T> {
+  create<T = M>(body?: Create | FormData, options?: CommonOptions): Promise<T> {
     return this.client.send(this.baseCrudPath, { method: "POST", body, ...options });
   }
 
-  update<T = M>(id: string, body?: BodyParams, options?: CommonOptions): Promise<T> {
+  update<T = M>(id: string, body?: Update | FormData, options?: CommonOptions): Promise<T> {
     return this.client.send(`${this.baseCrudPath}/${encode(id)}`, { method: "PATCH", body, ...options });
   }
 

@@ -1,5 +1,5 @@
 import { hasFiles, isFile, isFormData, normalizeOptions, joined, serializeQuery, withBody } from "../internal.js";
-import type { AnyObject, BodyParams, RecordOptions, SendOptions, UpsertOptions } from "../types.js";
+import type { AnyObject, BodyParams, CreateOf, RecordOptions, SendOptions, UpdateOf, UpsertOptions } from "../types.js";
 import { BaseService, encode } from "./base.js";
 
 interface BatchRequest {
@@ -16,10 +16,14 @@ export interface BatchRequestResult {
 }
 
 /** Record writes that all apply, or none. Batch requests must be on in the server's settings. */
-export class BatchService extends BaseService {
+export class BatchService<Schema extends object = {}> extends BaseService {
   private requests: BatchRequest[] = [];
 
-  collection(idOrName: string): SubBatchService {
+  collection<Name extends keyof Schema & string>(
+    name: Name,
+  ): SubBatchService<CreateOf<Schema[Name]>, UpdateOf<Schema[Name]>>;
+  collection(idOrName: string): SubBatchService;
+  collection(idOrName: string): SubBatchService<any, any> {
     return new SubBatchService(this.requests, idOrName);
   }
 
@@ -41,22 +45,22 @@ export class BatchService extends BaseService {
   }
 }
 
-export class SubBatchService {
+export class SubBatchService<Create = AnyObject, Update = AnyObject> {
   constructor(
     private requests: BatchRequest[],
     readonly collectionIdOrName: string,
   ) {}
 
-  create(body: BodyParams = {}, options?: RecordOptions): void {
+  create(body?: Create | FormData, options?: RecordOptions): void {
     this.add("POST", "", body, options);
   }
 
-  update(id: string, body: BodyParams = {}, options?: RecordOptions): void {
+  update(id: string, body?: Update | FormData, options?: RecordOptions): void {
     this.add("PATCH", `/${encode(id)}`, body, options);
   }
 
   /** Updates the record with the body's `id`, or the `onConflict` fields, or creates one. */
-  upsert(body: BodyParams = {}, options: UpsertOptions = {}): void {
+  upsert(body?: Update | FormData, options: UpsertOptions = {}): void {
     this.add("PUT", "", body, { ...options, onConflict: joined(options.onConflict) });
   }
 
@@ -64,11 +68,11 @@ export class SubBatchService {
     this.add("DELETE", `/${encode(id)}`, {}, options);
   }
 
-  private add(method: string, path: string, body: BodyParams, options: SendOptions = {}): void {
+  private add(method: string, path: string, body: unknown = {}, options: SendOptions = {}): void {
     const { headers, query } = normalizeOptions(options);
     const search = serializeQuery(query);
     const url = `/api/collections/${encode(this.collectionIdOrName)}/records${path}${search ? `?${search}` : ""}`;
-    this.requests.push({ method, url, headers, ...splitFiles(withBody(method, formToObject(body), options).body) });
+    this.requests.push({ method, url, headers, ...splitFiles(withBody(method, formToObject(body as BodyParams), options).body) });
   }
 }
 

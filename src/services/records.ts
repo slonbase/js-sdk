@@ -9,7 +9,6 @@ import type {
   AnyObject,
   AuthMethodsList,
   AuthOptions,
-  BodyParams,
   CommonOptions,
   GeoPoint,
   HistoryEntry,
@@ -34,10 +33,13 @@ import type {
 import { CrudService, encode, notFound, withBody } from "./base.js";
 import { RealtimeService } from "./realtime.js";
 
-/** The records of one collection: reading, writing, listening and signing in. */
-export class RecordService<M = RecordModel> extends CrudService<M> {
+/**
+ * The records of one collection: reading, writing, listening and signing in. `Create` and
+ * `Update` are the bodies of its writes.
+ */
+export class RecordService<M = RecordModel, Create = AnyObject, Update = AnyObject> extends CrudService<M, Create, Update> {
   constructor(
-    client: Slonbase,
+    client: Slonbase<any>,
     readonly collectionIdOrName: string,
   ) {
     super(client);
@@ -96,12 +98,12 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
     return super.getOne<T>(id, options);
   }
 
-  override create<T = M>(body?: BodyParams, options?: RecordOptions): Promise<T> {
+  override create<T = M>(body?: Create | FormData, options?: RecordOptions): Promise<T> {
     return super.create<T>(body, options);
   }
 
   /** Changes a record. When it is the signed-in one, `authStore.record` changes with it. */
-  override async update<T = M>(id: string, body?: BodyParams, options?: RecordOptions): Promise<T> {
+  override async update<T = M>(id: string, body?: Update | FormData, options?: RecordOptions): Promise<T> {
     const record = await super.update<T>(id, body, options);
     this.keepSignedIn(id, record as AnyObject);
     return record;
@@ -121,7 +123,7 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
    * found by the fields of a unique index instead: `upsert({ sku, price }, { onConflict: "sku" })`.
    * Unlike a create, it doesn't cancel another one that is running. Needs slonbase 2.8.
    */
-  async upsert<T = M>(body: BodyParams, options: UpsertOptions = {}): Promise<T> {
+  async upsert<T = M>(body: Update | FormData, options: UpsertOptions = {}): Promise<T> {
     const record = await this.client.send(this.baseCrudPath, {
       method: "PUT",
       body,

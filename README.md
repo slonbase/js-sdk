@@ -29,7 +29,7 @@ const stop = await sb.collection("posts").subscribe("*", (e) => {
 Without a build step, load the file for a script tag, which defines `Slonbase`:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/slonbase@0.1"></script>
+<script src="https://cdn.jsdelivr.net/npm/slonbase@0.3"></script>
 ```
 
 > Before 1.0, a minor version can change the API: see the [changelog](CHANGELOG.md). It is tested
@@ -203,6 +203,65 @@ interface Post {
 
 const post = await sb.collection<Post>("posts").getOne("RECORD_ID");
 ```
+
+Or have the types of all your collections written for you:
+
+```sh
+export SLONBASE_API_KEY=sb_...   # Settings → Team; the role "viewer" is enough
+npx slonbase types --url https://app.example.com --out slonbase-types.ts
+```
+
+```ts
+import Slonbase from "slonbase";
+import type { Schema } from "./slonbase-types";
+
+const sb = new Slonbase<Schema>("https://app.example.com");
+
+const post = await sb.collection("posts").getOne("RECORD_ID", { expand: "author" });
+post.title;                // string
+post.expand?.author?.name; // the relations are typed too
+await sb.collection("posts").create({ titel: "Hello" }); // an error: there is no such field
+```
+
+Run it again when the collections change. In place of the key, `SLONBASE_EMAIL` and
+`SLONBASE_PASSWORD` of a superuser do as well.
+
+- A `decimal` field is a `string`, which is how the server sends it, with all its digits.
+- A `bigint` field is a `number`, which JavaScript rounds beyond 2^53: use `decimal` with scale 0
+  for larger values.
+- The types don't follow the `fields` option, which leaves fields out.
+- A collection name that isn't in the schema gives records of any shape, not an error.
+
+## Managing a server
+
+`slonbase/admin` is a second import, so that apps in a browser don't load it. The client must be
+signed in as a superuser or with an API key, whose role says what it may do.
+
+```js
+import Slonbase from "slonbase";
+import { admin } from "slonbase/admin";
+
+const sb = new Slonbase("https://app.example.com");
+sb.authStore.save(process.env.SLONBASE_API_KEY);
+const ops = admin(sb);
+
+// an email template, sent in the background; a repeated key sends nothing the second time
+await ops.templates.send("TEMPLATE_ID", { to: "ann@example.com", data: { name: "Ann" } }, { idempotencyKey: "welcome-ann" });
+
+await ops.projects.create({ name: "shop", superuserEmail: "owner@example.com", superuserPassword: "..." });
+const { key } = await ops.team.createKey({ name: "CI", role: "developer", expiresDays: 90 });
+
+await ops.automations.run("AUTOMATION_ID");
+const { items } = await ops.jobs.getRuns({ job: "AUTOMATION_ID", limit: 10 });
+
+const { version, checks } = await ops.system.getStatus();
+```
+
+There are also `ops.branding` and `ops.extensions`. `ops.projects.delete(name)` deletes a project
+**with its database**; the server makes a backup first unless you pass `{ backup: false }`.
+
+Collections, settings, logs, backups, scheduled jobs and the SQL console are on the client itself:
+`sb.collections`, `sb.settings`, and so on.
 
 ## Any other endpoint
 

@@ -3,6 +3,18 @@
 The versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version can
 change the API.
 
+## 0.3.0
+
+- `npx slonbase types` writes TypeScript types from a server's collections. With them,
+  `new Slonbase<Schema>(url)` knows the fields of every record, body and expanded relation.
+- `slonbase/admin`: projects, the team and its API keys, automations, job runs, email templates,
+  branding, extensions and the system's status. It needs slonbase 2.8.
+
+Fixed:
+
+- `sb.filter()` writes very small and very large numbers without an exponent, which the server
+  refused, and throws a `TypeError` for `NaN` and infinity.
+
 ## 0.2.0
 
 What slonbase has beyond PocketBase. The methods need slonbase 2.8 or later.

@@ -9,7 +9,7 @@ import { TopicService } from "./services/topics.js";
 import { BackupService, CronService, HealthService, LogService, SettingsService, SQLService } from "./services/system.js";
 import { BaseAuthStore } from "./stores/base.js";
 import { LocalAuthStore } from "./stores/local.js";
-import type { AnyObject, FileOptions, RecordModel, SendOptions } from "./types.js";
+import type { AnyObject, CreateOf, FileOptions, RecordModel, RecordOf, SendOptions, UpdateOf } from "./types.js";
 
 export interface SlonbaseOptions {
   /** Where the sign-in is kept: by default the browser's local storage, or memory on a server. */
@@ -27,8 +27,11 @@ export interface BeforeSendResult {
   options?: AnyObject;
 }
 
-/** A connection to one slonbase installation or project. */
-export class Slonbase {
+/**
+ * A connection to one slonbase installation or project. `Schema` is the type that
+ * `npx slonbase types` writes, which gives the records of `collection("posts")` their fields.
+ */
+export class Slonbase<Schema extends object = {}> {
   baseURL: string;
   authStore: BaseAuthStore;
   lang: string;
@@ -89,8 +92,12 @@ export class Slonbase {
   }
 
   /** The records of a collection, by its name or id. */
-  collection<T = RecordModel>(idOrName: string): RecordService<T> {
-    return new RecordService<T>(this, idOrName);
+  collection<Name extends keyof Schema & string>(
+    name: Name,
+  ): RecordService<RecordOf<Schema[Name]>, CreateOf<Schema[Name]>, UpdateOf<Schema[Name]>>;
+  collection<T = RecordModel>(idOrName: string): RecordService<T>;
+  collection(idOrName: string): RecordService<any, any, any> {
+    return new RecordService(this, idOrName);
   }
 
   /**
@@ -102,8 +109,8 @@ export class Slonbase {
   }
 
   /** Several creates, updates, upserts and deletes that all apply, or none. */
-  createBatch(): BatchService {
-    return new BatchService(this);
+  createBatch(): BatchService<Schema> {
+    return new BatchService<Schema>(this);
   }
 
   /**
@@ -275,9 +282,23 @@ function isJSONBody(body: object): boolean {
   return !(body instanceof ArrayBuffer || ArrayBuffer.isView(body));
 }
 
+/** A number without an exponent, which filters don't take: `0.0000001`, not `1e-7`. */
+function numberText(value: number): string {
+  if (!Number.isFinite(value)) throw new TypeError(`A filter can't hold the number ${value}.`);
+  const [digits = "", exponent] = String(value).split("e");
+  if (exponent === undefined) return digits;
+  const sign = digits.startsWith("-") ? "-" : "";
+  const [whole = "", part = ""] = digits.replace("-", "").split(".");
+  const point = whole.length + Number(exponent);
+  if (point <= 0) return `${sign}0.${"0".repeat(-point)}${whole}${part}`;
+  // (an exponent is only written for numbers with more places than digits)
+  return sign + (whole + part).padEnd(point, "0");
+}
+
 function filterValue(value: unknown): string {
   if (value === null || value === undefined) return "null";
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
+  if (typeof value === "number") return numberText(value);
+  if (typeof value === "boolean" || typeof value === "bigint") return String(value);
   const text = value instanceof Date ? formatDate(value) : typeof value === "string" ? value : JSON.stringify(value);
   // What is written must end where it should whether or not a server takes a backslash before
   // another one as an escape. That needs an odd number of them before a quote within the text,

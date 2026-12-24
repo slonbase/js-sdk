@@ -1,6 +1,6 @@
 {
   "name": "slonbase",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "The JavaScript and TypeScript client for slonbase, the open-source backend platform on PostgreSQL.",
   "keywords": [
     "slonbase",
@@ -30,13 +30,21 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./admin": {
+      "types": "./dist/admin.d.ts",
+      "default": "./dist/admin.js"
+    },
     "./script": "./dist/slonbase.global.js",
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
+  "bin": {
+    "slonbase-js": "bin/slonbase-js.mjs"
+  },
   "unpkg": "./dist/slonbase.global.js",
   "jsdelivr": "./dist/slonbase.global.js",
   "files": [
+    "bin",
     "dist",
     "CHANGELOG.md",
     "NOTICE"

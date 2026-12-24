@@ -1,5 +1,13 @@
 export type AnyObject = Record<string, any>;
 
+/** The record, and the bodies to create and change it, of a collection in a schema. */
+export type RecordOf<Entry> = Entry extends { record: any } ? Entry["record"] : RecordModel;
+export type CreateOf<Entry> = Entry extends { create: any } ? Entry["create"] : AnyObject;
+export type UpdateOf<Entry> = Entry extends { update: any } ? Entry["update"] : AnyObject;
+
+/** A new file, or the name of one that the record already has. */
+export type FileInput = Blob | string;
+
 /** What a request can be sent with. */
 export interface SendOptions extends Omit<RequestInit, "body" | "headers"> {
   /** Sends the request in place of the client's `fetch`. */

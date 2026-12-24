@@ -5,7 +5,7 @@ import { BaseService } from "./base.js";
 /** One realtime topic of your own (`custom/<name>` for the server). */
 export class TopicService<T = any> extends BaseService {
   constructor(
-    client: Slonbase,
+    client: Slonbase<any>,
     readonly name: string,
   ) {
     super(client);
