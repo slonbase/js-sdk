@@ -51,8 +51,9 @@ await posts.update("RECORD_ID", { title: "Hello again" });
 await posts.delete("RECORD_ID");
 ```
 
-Use `sb.filter()` for anything a user typed: it quotes the values. A text that ends with a
-backslash can't be written in a filter, and `sb.filter()` throws a `TypeError` for one.
+Use `sb.filter()` for anything a user typed: it quotes the values. It throws a
+`TypeError` for a text that ends with a backslash, which slonbase up to 2.8.3 can't read safely. A
+text with a backslash elsewhere needs a server after 2.8.3 to be found.
 
 Several writes that all apply, or none (batch requests must be on in the server's settings):
 

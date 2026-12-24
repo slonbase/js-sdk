@@ -165,7 +165,8 @@ export class Slonbase<Schema extends object = {}> {
   /**
    * Puts values in a filter, quoted as they need to be: write `{:name}` in the filter for each.
    * Use it for anything a user typed. It throws a `TypeError` for a text that ends with a
-   * backslash, which the filter syntax can't express.
+   * backslash, which servers up to 2.8.3 can't read; there, one with a backslash elsewhere finds
+   * nothing.
    *
    * ```js
    * sb.filter("title ~ {:text} && created > {:since}", { text, since: new Date(0) })
@@ -415,13 +416,12 @@ function filterValue(value: unknown): string {
   // (a longer number is a double in a filter, and loses digits, unless it is quoted)
   if (typeof value === "bigint") return BigInt.asIntN(54, value) === value ? String(value) : `'${value}'`;
   const text = value instanceof Date ? formatDate(value) : typeof value === "string" ? value : JSON.stringify(value);
-  // What is written must end where it should whether or not a server takes a backslash before
-  // another one as an escape. That needs an odd number of them before a quote within the text,
-  // and none before the last one.
+  // A server up to 2.8.3 takes a backslash for an escape only before the closing quote. Written like
+  // this a text ends where it should there too, unless its last character is a backslash.
   if (text.endsWith("\\")) {
     throw new TypeError("A filter can't hold a text that ends with a backslash.");
   }
   const quote = text.includes("'") && !text.includes('"') ? '"' : "'";
-  const escaped = text.replace(quote === "'" ? /(\\*)'/g : /(\\*)"/g, `$1$1\\${quote}`);
+  const escaped = text.replace(quote === "'" ? /[\\']/g : /[\\"]/g, "\\$&");
   return quote + escaped + quote;
 }

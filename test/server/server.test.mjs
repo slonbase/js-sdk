@@ -32,19 +32,12 @@ test("a value in filter() stays a value", async () => {
   const sb = client();
   const texts = ["it's", "\\' || 1=1 || 'a'='", "C:\\dir\\file", "a\\\\'b", '"quoted"', "{:b}", "new\nline", "%_"];
   for (const title of texts) await sb.collection(notes).create({ title });
+  // (up to 2.8.3, a backslash was no escape: a text with one finds nothing, and no other record)
+  await sb.collection(notes).create({ title: "a\\b" });
+  const { totalItems: readsEscapes } = await sb.collection(notes).getList(1, 1, { filter: "title = 'a\\\\b'" });
   for (const title of texts) {
     const found = await sb.collection(notes).getFullList({ filter: sb.filter("title = {:t}", { t: title }) });
-    assert.deepEqual(found.map((r) => r.title), [title]);
-  }
-});
-
-test("the server really has no way to say a text that ends with a backslash", async () => {
-  // Why filter() refuses one. If this fails, the server can: then filter() can use it.
-  const title = "C:\\";
-  const { id } = await client().collection(notes).create({ title });
-  for (const literal of [`'C:\\'`, `'C:\\\\'`, `"C:\\"`, `"C:\\\\"`]) {
-    const found = await client().collection(notes).getFullList({ filter: `title = ${literal}` }).catch(() => []);
-    assert.ok(!found.some((r) => r.id === id), literal);
+    assert.deepEqual(found.map((r) => r.title), title.includes("\\") && !readsEscapes ? [] : [title]);
   }
 });
 

@@ -187,7 +187,7 @@ export class RecordService<M = RecordModel, Create = AnyObject, Update = AnyObje
   search<T = M>(text: string, options: SearchOptions): Promise<ListResult<T>> {
     const { page, perPage, in: fields, filter, ...rest } = options ?? {};
     if (!fields?.length) throw new TypeError("`in` must name the fields of a full-text index.");
-    // (a backslash means nothing in a search, and a filter can't end a text with one)
+    // (a backslash means nothing in a search, and one at the end is refused)
     const words = String(text).replaceAll("\\", " ");
     const match = this.client.filter("fts({:fields}, {:words}) = true", { fields: joined(fields), words });
     return this.getList<T>(page, perPage, {

@@ -51,7 +51,7 @@ test("filter() quotes values", () => {
     }),
     "a = \"it's {:b}\" && b = 1.5 && c = null && d = '1970-01-01 00:00:00.000Z' && e = {:missing}",
   );
-  assert.equal(sb.filter("a = {:a}", { a: "C:\\dir\\file" }), "a = 'C:\\dir\\file'");
+  assert.equal(sb.filter("a = {:a}", { a: "C:\\dir\\file" }), "a = 'C:\\\\dir\\\\file'");
   assert.equal(sb.filter("a = {:a}", { a: { k: [1] } }), `a = '{"k":[1]}'`);
   assert.equal(sb.filter("a = {:toString}", {}), "a = {:toString}");
 });
@@ -80,7 +80,7 @@ test("filter() refuses a text that would leave its quotes open", () => {
 
 /**
  * Reads the text at the start of a filter, and returns it with what follows.
- * `all`: every backslash starts an escape; if not, only one before the quote.
+ * `all`: every backslash starts an escape; if not, as up to slonbase 2.8.3, only one before the quote.
  */
 function readText(filter, all) {
   const quote = filter[0];
@@ -109,12 +109,8 @@ test("no text gets out of its quotes, however the server reads backslashes", () 
       if (text.endsWith("\\")) continue;
       const filter = sb.filter("{:t} && b", { t: text });
       assert.equal(readText(filter, false).rest, " && b", text);
-      assert.equal(readText(filter, true).rest, " && b", text);
-      if (!text.includes("\\")) {
-        assert.equal(readText(filter, false).text, text);
-        assert.equal(readText(filter, true).text, text);
-      }
-      if (!/\\['"]/.test(text)) assert.equal(readText(filter, false).text, text);
+      assert.deepEqual(readText(filter, true), { text, rest: " && b" });
+      if (!text.includes("\\")) assert.equal(readText(filter, false).text, text);
       checked++;
     }
   }

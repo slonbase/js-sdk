@@ -35,6 +35,9 @@ New:
 
 Fixed:
 
+- `sb.filter()` writes backslashes as servers after 2.8.3 read them, so a value such as `C:\new`
+  finds itself there. **Upgrade the server first:** on 2.8.3 and earlier, a value with a backslash
+  now finds nothing. It still can't change the rest of a filter on either.
 - `sb.filter()` quotes a `bigint` beyond 2^53, which lost digits.
 - `sb.topic()` refuses a name that the server would refuse.
 
