@@ -34,7 +34,12 @@ async function main() {
   const sb = new Slonbase(url, { authStore: new BaseAuthStore() });
   if (key) sb.authStore.save(key);
   else await sb.collection("_superusers").authWithPassword(email, password);
-  const types = generateTypes(await sb.collections.getFullList());
+  // (without its version, the server is taken for a new one)
+  const [collections, status] = await Promise.all([
+    sb.collections.getFullList(),
+    sb.send("/api/system/status").catch(() => ({})),
+  ]);
+  const types = generateTypes(collections, status.version);
   if (!values.out) return void process.stdout.write(types);
   writeFileSync(values.out, types);
   console.error(`Wrote ${values.out}`);

@@ -1,3 +1,4 @@
+import { admin } from "../../dist/admin.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inAnHour, mocked, token } from "./helpers.mjs";
@@ -115,5 +116,17 @@ test("importRecords: lists, texts and streams", async () => {
 });
 
 test("a topic needs a name", () => {
-  assert.throws(() => mocked().sb.topic(""), TypeError);
+  for (const name of ["", undefined, null, "a/b", "a?options=x", "a b"]) assert.throws(() => mocked().sb.topic(name), TypeError);
+});
+
+test("a new member never gets more rights than asked for", async () => {
+  for (const [version, count] of [["2.8.2", 1], ["1.9.9", 1], [undefined, 1], ["2.8.3", 2], ["2.10.0", 2], ["3.0.0-rc.1", 2]]) {
+    const { sb, requests } = mocked(() => ({ version, id: "ann" }));
+    const adding = admin(sb).team.addMember({ email: "a@b.co", password: "p", role: "viewer" });
+    // (before 2.8.3, the server would make an owner)
+    if (count === 1) await assert.rejects(adding, /2\.8\.3/);
+    else assert.equal((await adding).id, "ann");
+    assert.equal(requests.length, count, version);
+    if (count === 2) assert.match(requests[1].url, /\?role=viewer$/);
+  }
 });

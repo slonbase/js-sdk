@@ -13,6 +13,43 @@ async function collection(t, prefix, fields, more = {}) {
   return name;
 }
 
+test("going through every record while others change them", async (t) => {
+  const name = await collection(t, "feed", [{ name: "n", type: "number" }]);
+  const feed = client().collection(name);
+  await root.collection(name).importRecords(Array.from({ length: 25 }, (_, n) => ({ n })));
+  const seen = [];
+  for await (const { id, n } of feed.iterate({ batch: 5, sort: "n", fields: "id,n" })) {
+    // (with numbered pages, each of these would hide a record that was not read yet)
+    if (n % 5 === 0) await feed.delete(id);
+    seen.push(n);
+  }
+  assert.deepEqual(seen, Array.from({ length: 25 }, (_, n) => n));
+  assert.equal((await feed.getFullList({ batch: 7 })).length, 20);
+  assert.equal((await feed.getFullList({ batch: 7, sort: "@random" })).length, 20);
+  await assert.rejects(feed.getFullList({ filter: "nope = 1" }), { status: 400 });
+
+  const page = await feed.getList(1, 15, { cursor: "", sort: "n" });
+  assert.equal((await feed.getList(1, 15, { cursor: page.cursor, sort: "n" })).cursor, "");
+});
+
+test("an id of dots changes nothing", async (t) => {
+  const name = await collection(t, "dots", [{ name: "title", type: "text" }]);
+  await root.collection(name).create({ title: "a" });
+  for (const id of ["..", "."]) {
+    await assert.rejects(root.collection(name).update(id, { listRule: null }), { status: 404 });
+    await assert.rejects(root.collection(name).delete(id), { status: 404 });
+  }
+  assert.equal((await client().collection(name).getList()).totalItems, 1);
+});
+
+test("downloading a file", async (t) => {
+  const name = await collection(t, "docs", [{ name: "file", type: "file", maxSelect: 1, protected: true }]);
+  const record = await root.collection(name).create({ file: new File(["a,b\n"], "a.csv") });
+  assert.equal(await (await root.files.download(record, record.file, { token: await root.files.getToken() })).text(), "a,b\n");
+  await root.collections.update(name, { viewRule: null });
+  await assert.rejects(client().files.download(record, record.file), { status: 404 });
+});
+
 test("upsert by id and by a unique index, alone and in a batch", async (t) => {
   const name = await collection(
     t, "products",

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { AsyncAuthStore, BaseAuthStore, LocalAuthStore, isTokenExpired } from "../../dist/index.js";
+import { inspect } from "node:util";
+import Slonbase, { AsyncAuthStore, BaseAuthStore, LocalAuthStore, isTokenExpired } from "../../dist/index.js";
 import { inAnHour, token } from "./helpers.mjs";
 
 const jwt = (more) => token({ id: "u1", type: "auth", collectionId: "c1", exp: inAnHour(), ...more });
@@ -86,18 +87,34 @@ test("local storage, and other tabs", () => {
   assert.equal(store.record, null);
 });
 
-test("a sign-in of the PocketBase SDK is taken over once", () => {
+test("the entry of the PocketBase SDK can be used", () => {
   const page = browser({ pocketbase_auth: JSON.stringify({ token: jwt(), record: user }) });
-  const store = new LocalAuthStore();
-  assert.deepEqual(store.record, user);
-  assert.deepEqual([...page.map.keys()], ["slonbase_auth"]);
-  store.clear();
-  assert.equal(new LocalAuthStore().token, "", "signing out lasts");
-  // one that ran out is left alone, and so is everything for a store of another name
-  const old = browser({ pocketbase_auth: JSON.stringify({ token: jwt({ exp: 1 }), record: user }) });
-  assert.equal(new LocalAuthStore().token, "");
-  assert.equal(new LocalAuthStore("mine").token, "");
-  assert.deepEqual([...old.map.keys()], ["pocketbase_auth"]);
+  assert.deepEqual(new LocalAuthStore("pocketbase_auth").record, user);
+  // (nothing says which server it is for, so it isn't used unasked)
+  assert.equal(new Slonbase("https://app.test").authStore.token, "");
+  new LocalAuthStore("pocketbase_auth").clear();
+  assert.equal(page.map.size, 0);
+});
+
+test("each server has its own sign-in", () => {
+  const { map } = browser({ slonbase_auth: JSON.stringify({ token: "sb_shared", record: null }) });
+  const one = new Slonbase("https://one.test/");
+  one.authStore.save("sb_one");
+  const two = new Slonbase("https://two.test");
+  assert.equal(two.authStore.token, "");
+  two.authStore.save(jwt(), user);
+  assert.equal(new Slonbase("https://one.test/p/shop").authStore.token, "");
+  assert.equal(new Slonbase("https://one.test").authStore.token, "sb_one");
+  assert.equal(new LocalAuthStore().token, "sb_shared", "a store of one's own is left alone");
+  assert.deepEqual([...map.keys()].sort(), ["slonbase_auth", "slonbase_auth:https://one.test", "slonbase_auth:https://two.test"]);
+});
+
+test("a printed store or client doesn't show the token", () => {
+  const sb = new Slonbase("https://app.test");
+  sb.authStore.save("sb_secret");
+  assert.match(inspect(sb, { depth: 9 }), /LocalAuthStore <API key>/);
+  sb.authStore.save(jwt(), user);
+  assert.ok(!inspect(sb, { depth: 9 }).includes(sb.authStore.token));
 });
 
 test("a storage that fails doesn't stop a sign-in", () => {

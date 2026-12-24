@@ -1,10 +1,11 @@
 // Helpers the services share. Nothing here is part of the public API.
+import { SlonbaseError } from "./errors.js";
 import type { AnyObject, SendOptions } from "./types.js";
 
 /** The options that belong to `fetch` or to the SDK; any other one is a query parameter. */
 const SEND_OPTIONS = new Set([
   // the SDK's
-  "body", "fetch", "headers", "query", "requestKey",
+  "body", "fetch", "headers", "query", "requestKey", "retries", "timeout",
   // fetch's
   "cache", "credentials", "dispatcher", "duplex", "integrity", "keepalive", "method", "mode",
   "next", "priority", "redirect", "referrer", "referrerPolicy", "signal", "window",
@@ -118,3 +119,42 @@ export function onAbort(signal: AbortSignal, listener: () => void): () => void {
 }
 
 export const encode = encodeURIComponent;
+
+/**
+ * Refuses a path with a `.` or `..` in it. Encoding leaves them as they are, and `fetch` takes
+ * them for steps up the path: with an id of `..`, a request about a record would be one about its
+ * collection. (It also takes `%2e` for a dot and `\` for a slash, and skips tabs, line breaks, and spaces at the end.)
+ */
+export function checkPath(path: string): string {
+  const [address = ""] = path.split(/[?#]/);
+  const parts = address
+    .replace(/[\t\r\n]/g, "")
+    .split(/[/\\]/)
+    .map((part) => part.replace(/[\0- ]+$/, ""));
+  if (parts.some((part) => /^(\.|%2e){1,2}$/i.test(part))) throw notFound(path);
+  return path;
+}
+
+export function notFound(url: string): SlonbaseError {
+  return new SlonbaseError({
+    url,
+    status: 404,
+    response: { status: 404, message: "The requested resource wasn't found.", data: {} },
+  });
+}
+
+/** Waits, or rejects with the signal's reason when it is aborted. */
+export function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unlink = onAbort(signal, () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    });
+    if (signal.aborted) return;
+    timer = setTimeout(() => {
+      unlink();
+      resolve();
+    }, ms);
+  });
+}

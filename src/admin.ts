@@ -184,6 +184,33 @@ export class TeamService extends AdminService {
     return this.request("PATCH", at("/api/team/members", superuserId), { role }, options);
   }
 
+  /** Adds a superuser with a role. For owners who are signed in, not for API keys. Needs slonbase 2.8.3. */
+  async addMember(
+    member: { email: string; password: string; role: Role },
+    options?: SendOptions,
+  ): Promise<AnyObject & { id: string }> {
+    const { email, password, role } = member;
+    // (without a role the server makes an owner)
+    if (!role) throw new TypeError("A role is needed.");
+    const body = { email, password, passwordConfirm: password };
+    // (an older server doesn't read the role, and makes an owner)
+    const { version } = await this.request("GET", "/api/system/status", undefined, options);
+    const [major = 0, minor = 0, patch = 0] = String(version).split(/\D+/).map(Number);
+    if (major < 2 || (major === 2 && (minor < 8 || (minor === 8 && patch < 3)))) {
+      throw new Error(`Adding a member with a role needs slonbase 2.8.3 or later: the server has ${version}.`);
+    }
+    return this.request("POST", "/api/collections/_superusers/records", body, {
+      ...options,
+      query: { ...options?.query, role },
+    });
+  }
+
+  /** Removes a superuser, with their API keys. For owners who are signed in. */
+  async removeMember(superuserId: string, options?: SendOptions): Promise<boolean> {
+    await this.request("DELETE", at("/api/collections/_superusers/records", superuserId), undefined, options);
+    return true;
+  }
+
   /** Makes an API key. The key itself is in this answer only. Without a role, it can only read. */
   createKey(
     body: { name: string; role?: Role; /** 0, the default, is never. */ expiresDays?: number; allowedIPs?: string[] },

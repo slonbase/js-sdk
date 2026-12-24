@@ -29,6 +29,40 @@ test("the team and its API keys", async (t) => {
   assert.equal((await ops.team.setRole(me.id, "owner")).role, "owner");
 });
 
+test("a member of the team", async () => {
+  const email = `${uid("ann")}@example.com`;
+  const { id } = await ops.team.addMember({ email, password: PASSWORD, role: "viewer" });
+  const ann = client();
+  await ann.collection("_superusers").authWithPassword(email, PASSWORD);
+  assert.equal((await adminServices(ann).team.getMe()).role, "viewer");
+  await assert.rejects(ops.team.addMember({ email, password: PASSWORD }), TypeError);
+  await ops.team.removeMember(id);
+  assert.ok(!(await ops.team.getAll()).members.some((m) => m.id === id));
+});
+
+test("what the server says about itself", async () => {
+  const { counts } = await root.collections.getCounts();
+  assert.ok(Object.values(counts).every((n) => typeof n === "number"));
+  assert.ok("timescaledb" in (await root.collections.getTimeSeries()));
+  const mail = await root.settings.previewMail({ subject: "Hello", body: "<p>There</p>" });
+  assert.equal(mail.subject, "Hello");
+  assert.match(mail.html, /There/);
+  const limits = await root.settings.explainRateLimits({ method: "GET", path: "/api/health" });
+  assert.equal(limits.enabled, false);
+  assert.ok(Array.isArray(limits.rules));
+  assert.equal((await root.sql.getStatus()).enabled, true);
+  const { rows, truncated } = await root.sql.run("SELECT generate_series(1, 5)", { maxRows: 2 });
+  assert.deepEqual([rows.length, truncated], [2, true]);
+});
+
+test("downloading a backup", async (t) => {
+  const key = `${uid("b")}.zip`;
+  await root.backups.create(key);
+  t.after(() => root.backups.delete(key));
+  const zip = new Uint8Array(await (await root.backups.download(key)).arrayBuffer());
+  assert.equal(String.fromCharCode(...zip.slice(0, 2)), "PK");
+});
+
 test("a project from its making to its end", async () => {
   const name = uid("shop").replace("_", "-");
   const made = await ops.projects.create({ name, superuserEmail: EMAIL, superuserPassword: PASSWORD });
@@ -108,6 +142,8 @@ test("the generated types are those of what the server sends", async (t) => {
   await root.collections.create({
     name: things,
     type: "base",
+    // (expanded backwards as one record, by a server after 2.8.3)
+    indexes: [`CREATE UNIQUE INDEX i_${things} ON ${things} (only) WHERE only != ''`],
     ...open,
     fields: [
       { name: "title", type: "text", required: true, help: "What it is" },
@@ -130,6 +166,7 @@ test("the generated types are those of what the server sends", async (t) => {
       { name: "owner", type: "relation", collectionId: users.id, maxSelect: 1 },
       { name: "others", type: "relation", collectionId: users.id, maxSelect: 3 },
       { name: "secret", type: "text", hidden: true },
+      { name: "only", type: "relation", collectionId: users.id, maxSelect: 1 },
       { name: "created", type: "autodate", onCreate: true },
     ],
   });
@@ -143,7 +180,7 @@ test("the generated types are those of what the server sends", async (t) => {
   const full = {
     title: "full", n: 1.5, large: "9007199254740993", price: "1.50", on: true, due: new Date(0), one: "b c", some: ["a"],
     data: { a: 1 }, file: new File(["x"], "a.txt"), files: [new File(["y"], "b.txt")], place: { lon: 1, lat: 2 },
-    owner: user.id, others: user.id,
+    owner: user.id, others: user.id, only: user.id,
   };
   await root.collection(things).create(full);
 
@@ -161,7 +198,7 @@ test("the generated types are those of what the server sends", async (t) => {
       ...(await client().collection(things).getFullList(expand)),
     ],
     [people]: [
-      ...(await root.collection(people).getFullList({ expand: `${things}_via_owner,${things}_via_others` })),
+      ...(await root.collection(people).getFullList({ expand: `${things}_via_owner,${things}_via_others,${things}_via_only` })),
       ...(await client().collection(people).getFullList()),
     ],
     [totals]: await root.collection(totals).getFullList(),

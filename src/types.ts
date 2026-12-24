@@ -22,6 +22,10 @@ export interface SendOptions extends Omit<RequestInit, "body" | "headers"> {
    * `null` turns that off for this request. The default is the method and path.
    */
   requestKey?: string | null;
+  /** How many milliseconds to wait for the answer, in place of the client's `timeout`. */
+  timeout?: number;
+  /** How often to try a read again, in place of the client's `retries`. */
+  retries?: number;
   /** Any other option is sent as a query parameter. */
   [key: string]: any;
 }
@@ -38,6 +42,15 @@ export interface ListOptions extends CommonOptions {
   skipTotal?: boolean;
 }
 
+/** The options of one page of records. */
+export interface CursorOptions {
+  /**
+   * Asks for pages by position: an empty text for the first one, then each answer's `cursor`.
+   * `page` is then ignored. Needs slonbase 2.8.
+   */
+  cursor?: string;
+}
+
 export interface FullListOptions extends ListOptions {
   /** How many records to ask for at a time (1000 by default, which is the most). */
   batch?: number;
@@ -48,7 +61,7 @@ export interface RecordOptions extends CommonOptions {
   expand?: string;
 }
 
-export interface RecordListOptions extends ListOptions, RecordOptions {}
+export interface RecordListOptions extends ListOptions, RecordOptions, CursorOptions {}
 export interface RecordFullListOptions extends FullListOptions, RecordOptions {}
 
 export interface UpsertOptions extends RecordOptions {
@@ -157,6 +170,8 @@ export interface ListResult<T> {
   totalItems: number;
   totalPages: number;
   items: T[];
+  /** With the option `cursor`: what to ask the next page with, empty after the last one. */
+  cursor?: string;
 }
 
 export interface BaseModel {

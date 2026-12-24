@@ -9,7 +9,9 @@ export class TopicService<T = any> extends BaseService {
     readonly name: string,
   ) {
     super(client);
-    if (!name) throw new TypeError("A topic needs a name.");
+    if (typeof name !== "string" || !/^[\w.:-]{1,100}$/.test(name)) {
+      throw new TypeError("A topic's name is up to 100 letters, digits, `_`, `.`, `:` or `-`.");
+    }
   }
 
   /** Receives the topic's messages. Resolves with a function that stops it. */

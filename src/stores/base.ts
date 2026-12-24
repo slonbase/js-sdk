@@ -129,6 +129,12 @@ export class BaseAuthStore {
     return () => void this.listeners.delete(listener);
   }
 
+  /** (What Node, Bun and Deno print of it: never the token, since that ends up in logs.) */
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    const who = isApiKey(this.token) ? "API key" : (this.record?.id ?? (this.token ? "signed in" : "signed out"));
+    return `${this.constructor.name} <${who}>`;
+  }
+
   protected triggerChange(): void {
     for (const listener of [...this.listeners]) listener(this.token, this.record);
   }

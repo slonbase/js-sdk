@@ -39,6 +39,16 @@ export class CollectionService extends CrudService<CollectionModel> {
     return this.client.send(`${this.baseCrudPath}/meta/oauth2-providers`, { method: "GET", ...options });
   }
 
+  /** How many records each collection has, by its id; `estimated` lists those that weren't counted. */
+  getCounts(options?: CommonOptions): Promise<{ counts: Record<string, number>; estimated: string[] }> {
+    return this.client.send(`${this.baseCrudPath}/meta/counts`, { method: "GET", ...options });
+  }
+
+  /** What TimescaleDB does for time series, or `{ timescaledb: null }` without it. */
+  getTimeSeries(options?: CommonOptions): Promise<AnyObject> {
+    return this.client.send(`${this.baseCrudPath}/meta/time-series`, { method: "GET", ...options });
+  }
+
   /** The first rows of a view's query, without saving it. */
   dryRunViewQuery(query: string, options?: CommonOptions): Promise<any> {
     return this.client.send(`${this.baseCrudPath}/meta/dry-run-view`, { method: "POST", body: { query }, ...options });

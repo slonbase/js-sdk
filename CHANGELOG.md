@@ -3,6 +3,41 @@
 The versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version can
 change the API.
 
+## 0.4.0
+
+Security, upgrade soon:
+
+- An id of `.` or `..` is refused with a `404` error, and so is a path that has one. `fetch` takes
+  them for steps up the path, so a request about a record could become one about its collection.
+- Local storage has a sign-in for each server. Before, clients of two servers on one page shared
+  one, and could send a token to the wrong server. **Users sign in once more after this upgrade.**
+  To go on with the old entry, pass `new LocalAuthStore("slonbase_auth")`, or
+  `new LocalAuthStore("pocketbase_auth")` for the one of PocketBase's SDK, which is no longer taken
+  over by itself. An app that doesn't use the old entries should remove them, since their tokens
+  work until they expire: `localStorage.removeItem("slonbase_auth")`, and the same for
+  `pocketbase_auth`.
+- `update()` and `delete()` refuse an empty id, and printing a client in Node doesn't show its token.
+
+New:
+
+- `iterate()` goes through every record one after another. It and `getFullList()` page by cursor
+  where the server can, so records that are added or removed meanwhile make them neither skip nor
+  repeat any. `getList()` takes and returns a `cursor`.
+- Reads are tried again when the network fails or the server is busy (`retries`, 2 by default), and
+  requests can have a `timeout`.
+- `sb.request()` gives the `Response` itself; `files.download()` and `backups.download()`.
+- `ops.team.addMember()`, on slonbase 2.8.3 or later, and `removeMember()`.
+- `collections.getCounts()` and `getTimeSeries()`, `settings.previewMail()` and
+  `explainRateLimits()`, `sql.getStatus()`, `maxRows` for `sql.run()`, and `identity` for
+  `backups.restore()`.
+- `npx slonbase types` knows that a relation with a unique index expands to one record from the
+  other side too, on servers after 2.8.3.
+
+Fixed:
+
+- `sb.filter()` quotes a `bigint` beyond 2^53, which lost digits.
+- `sb.topic()` refuses a name that the server would refuse.
+
 ## 0.3.0
 
 - `npx slonbase types` writes TypeScript types from a server's collections. With them,

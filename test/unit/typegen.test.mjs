@@ -53,6 +53,35 @@ test("the types of each kind of field and collection", () => {
   assert.match(generateTypes([]), /export interface Schema \{\n\}/);
 });
 
+test("a back-relation that allows one record", () => {
+  const typeOf = (index, version, more) => {
+    const owner = field("relation", "owner", { collectionId: "pbc_people", maxSelect: 1, ...more });
+    const all = [collection("people", "base", []), collection("cards", "base", [owner], { indexes: index ? [index] : [] })];
+    return /cards_via_owner\?: (.*);/.exec(generateTypes(all, version))[1];
+  };
+  const [one, many] = ["CardsRecord", "CardsRecord[]"];
+  const unique = "CREATE UNIQUE INDEX i ON cards (owner)";
+  for (const [index, expected] of [
+    [undefined, many],
+    [unique, one],
+    ["create unique index if not exists `i` on `cards` (`owner` COLLATE NOCASE DESC);", one],
+    ['CREATE UNIQUE INDEX i ON "cards" ("owner") WHERE "owner" != \'\'', one],
+    [`${unique} WHERE '' <> owner`, one],
+    [`${unique} WHERE title != ''`, many],
+    [`${unique} WHERE owner != 'x'`, many],
+    ["CREATE UNIQUE INDEX i ON cards (owner, title)", many],
+    ["CREATE UNIQUE INDEX i ON cards (title)", many],
+    ["CREATE UNIQUE INDEX i ON cards (lower(owner))", many],
+    ["CREATE INDEX i ON cards (owner)", many],
+  ]) {
+    assert.equal(typeOf(index), expected, index);
+  }
+  assert.equal(typeOf(unique, "", { maxSelect: 2 }), many);
+  for (const [version, expected] of [["2.8.3", many], ["2.7.9", many], ["2.8.4", one], ["2.9.0-rc.1", one], ["3.0.0", one]]) {
+    assert.equal(typeOf(unique, version), expected, version);
+  }
+});
+
 test("the command says what is missing", () => {
   const run = (args, env = {}) => {
     const { PATH } = process.env;

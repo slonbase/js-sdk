@@ -1,6 +1,6 @@
 import { normalizeOptions, serializeQuery } from "../internal.js";
 import type { AnyObject, CommonOptions, FileOptions } from "../types.js";
-import { BaseService, encode } from "./base.js";
+import { BaseService, encode, notFound } from "./base.js";
 
 export class FileService extends BaseService {
   /** The address of a record's file, or an empty text when the record or the name is missing. */
@@ -13,6 +13,16 @@ export class FileService extends BaseService {
     const search = serializeQuery(query);
     const path = `/api/files/${encode(collection)}/${encode(record.id)}/${encode(filename)}`;
     return this.client.buildURL(path) + (search ? `?${search}` : "");
+  }
+
+  /**
+   * Fetches a record's file. The answer has it as `await response.blob()`, `.text()`, or the stream
+   * `response.body`. A protected file needs a `token`.
+   */
+  async download(record: AnyObject, filename: string, options: FileOptions = {}): Promise<Response> {
+    const collection = record?.collectionId || record?.collectionName;
+    if (!filename || !record?.id || !collection) throw notFound("");
+    return this.client.request(`/api/files/${encode(collection)}/${encode(record.id)}/${encode(filename)}`, options);
   }
 
   /** @deprecated Use `getURL()`. */

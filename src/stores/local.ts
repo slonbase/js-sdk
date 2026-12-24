@@ -1,8 +1,4 @@
-import { isTokenExpired } from "../token.js";
 import { BaseAuthStore, DEFAULT_KEY, parseAuth, type AuthRecord } from "./base.js";
-
-/** Where the PocketBase SDK keeps its sign-in. */
-const POCKETBASE_KEY = "pocketbase_auth";
 
 /**
  * Keeps the sign-in in the browser's local storage, in step between tabs. Where there is none
@@ -10,12 +6,18 @@ const POCKETBASE_KEY = "pocketbase_auth";
  */
 export class LocalAuthStore extends BaseAuthStore {
   private storage: Storage | null;
+  private storageKey: string;
 
-  constructor(private storageKey: string = DEFAULT_KEY) {
+  /**
+   * @param storageKey The name of the entry: by default `slonbase_auth`, and the server's address.
+   *   With `pocketbase_auth`, an app that comes from PocketBase's SDK keeps its users signed in.
+   * @param baseURL The server the sign-in is for, so that no other one is ever sent its token.
+   */
+  constructor(storageKey?: string, baseURL?: string) {
     super();
+    this.storageKey = storageKey ?? (baseURL ? `${DEFAULT_KEY}:${baseURL}` : DEFAULT_KEY);
     this.storage = browserStorage();
     if (!this.storage) return;
-    if (storageKey === DEFAULT_KEY) this.adopt();
     this.read();
     window.addEventListener?.("storage", (event) => {
       // (the key is null when the whole storage was cleared)
@@ -53,23 +55,6 @@ export class LocalAuthStore extends BaseAuthStore {
     const { token, record } = parseAuth(raw);
     this.baseToken = token;
     this.baseRecord = record;
-  }
-
-  /**
-   * An app that moves here from the PocketBase SDK keeps its users signed in. The old entry is
-   * removed, so that signing out later leaves no working token behind.
-   */
-  private adopt(): void {
-    try {
-      const storage = this.storage!;
-      if (storage.getItem(this.storageKey) !== null) return;
-      const { token, record } = parseAuth(storage.getItem(POCKETBASE_KEY));
-      if (!token || isTokenExpired(token)) return;
-      storage.setItem(this.storageKey, JSON.stringify({ token, record }));
-      storage.removeItem(POCKETBASE_KEY);
-    } catch {
-      // see save()
-    }
   }
 }
 

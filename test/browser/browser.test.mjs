@@ -77,12 +77,12 @@ test("a script tag, realtime and a kept sign-in", async () => {
   await page.reload();
   assert.equal(await page.evaluate((url) => new Slonbase(url).authStore.record.id, URL_), seen);
   // as the PocketBase SDK would have left it
-  await page.evaluate(() => {
-    localStorage.setItem("pocketbase_auth", localStorage.getItem("slonbase_auth"));
-    localStorage.removeItem("slonbase_auth");
-  });
+  await page.evaluate((url) => {
+    localStorage.setItem("pocketbase_auth", localStorage.getItem(`slonbase_auth:${url}`));
+    localStorage.removeItem(`slonbase_auth:${url}`);
+  }, URL_);
   await page.reload();
-  const adopted = await page.evaluate(async ([url, users]) => (await new Slonbase(url).collection(users).authRefresh()).record.id, [URL_, users]);
+  const adopted = await page.evaluate(async ([url, users]) => (await new Slonbase(url, new Slonbase.LocalAuthStore("pocketbase_auth")).collection(users).authRefresh()).record.id, [URL_, users]);
   assert.equal(adopted, seen);
   assert.deepEqual(page.errors, []);
 });

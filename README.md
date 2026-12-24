@@ -29,7 +29,7 @@ const stop = await sb.collection("posts").subscribe("*", (e) => {
 Without a build step, load the file for a script tag, which defines `Slonbase`:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/slonbase@0.3"></script>
+<script src="https://cdn.jsdelivr.net/npm/slonbase@0.4"></script>
 ```
 
 > Before 1.0, a minor version can change the API: see the [changelog](CHANGELOG.md). It is tested
@@ -41,7 +41,8 @@ Without a build step, load the file for a script tag, which defines `Slonbase`:
 const posts = sb.collection("posts");
 
 await posts.getList(1, 20, { sort: "-created" }); // { page, perPage, totalItems, totalPages, items }
-await posts.getFullList();                        // every record
+await posts.getFullList();                        // every record, in one list
+for await (const post of posts.iterate()) {}      // or one after another, for very many
 await posts.getFirstListItem('slug = "hello"');   // a 404 error when there is none
 await posts.getOne("RECORD_ID", { expand: "author" });
 
@@ -62,7 +63,8 @@ batch.collection("stock").update("RECORD_ID", { "count-": 1 });
 await batch.send();
 ```
 
-The address of a file: `sb.files.getURL(record, record.cover, { thumb: "100x100" })`.
+The address of a file is `sb.files.getURL(record, record.cover, { thumb: "100x100" })`, and
+`sb.files.download(record, record.cover)` gets it as a `Response`.
 
 Create or update, matched by the fields of a unique index (or by `id`, without `onConflict`):
 
@@ -132,7 +134,7 @@ sb.authStore.clear(); // sign out
 await users.revokeTokens(sb.authStore.record.id); // or on every device
 ```
 
-Browsers keep the sign-in in local storage. For another place, pass a store:
+Browsers keep the sign-in in local storage, one for each server. For another place, pass a store:
 
 ```js
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -193,6 +195,15 @@ A request cancels an earlier one with the same method and path that has no answe
 search box. Give both `{ requestKey: null }` to run them side by side, or turn it off with
 `sb.autoCancellation(false)`.
 
+A read is tried up to two times again when the network fails or the server is busy (status `429`,
+`502`, `503` or `504`), after the time the server asks for or a short one. Writes are never sent
+twice. There is no time limit unless you set one:
+
+```js
+const sb = new Slonbase("https://app.example.com", { timeout: 10_000, retries: 0 });
+await sb.collection("posts").getList(1, 20, { timeout: 2_000 });
+```
+
 ## TypeScript
 
 ```ts
@@ -249,6 +260,7 @@ const ops = admin(sb);
 await ops.templates.send("TEMPLATE_ID", { to: "ann@example.com", data: { name: "Ann" } }, { idempotencyKey: "welcome-ann" });
 
 await ops.projects.create({ name: "shop", superuserEmail: "owner@example.com", superuserPassword: "..." });
+await ops.team.addMember({ email: "ann@example.com", password: "...", role: "viewer" });
 const { key } = await ops.team.createKey({ name: "CI", role: "developer", expiresDays: 90 });
 
 await ops.automations.run("AUTOMATION_ID");
@@ -270,7 +282,11 @@ parameters:
 
 ```js
 const report = await sb.send("/my/report", { method: "POST", body: { year: 2030 }, lang: "en" });
+const csv = await (await sb.request("/my/report.csv")).text(); // for an answer that isn't JSON
 ```
+
+Encode a value that you put in a path yourself: `/my/reports/${encodeURIComponent(name)}`. A path
+with a `.` or `..` between its slashes is refused, since it would lead elsewhere.
 
 ## Moving from PocketBase
 
@@ -287,7 +303,8 @@ exported. What differs:
 - Old forms that take `body` and `query` as separate arguments are gone: use the options object.
 - slonbase doesn't accept tokens that PocketBase issued, so users sign in again after a move. Their
   passwords work.
-- An app that already used PocketBase's SDK with slonbase keeps its users signed in.
+- An app that already used PocketBase's SDK with slonbase keeps its users signed in with
+  `new Slonbase(url, new LocalAuthStore("pocketbase_auth"))`.
 - Cookies are named `slonbase_auth`; `pb_auth` is still read.
 
 The server's side is in the

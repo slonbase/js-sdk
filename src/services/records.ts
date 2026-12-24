@@ -102,6 +102,24 @@ export class RecordService<M = RecordModel, Create = AnyObject, Update = AnyObje
     return super.create<T>(body, options);
   }
 
+  protected override get hasCursor(): boolean {
+    return true;
+  }
+
+  /**
+   * Every record, one after another, without holding them all in memory:
+   *
+   * ```js
+   * for await (const post of sb.collection("posts").iterate({ sort: "created" })) console.log(post.id);
+   * ```
+   */
+  async *iterate<T = M>(options: RecordFullListOptions = {}): AsyncGenerator<T, void, undefined> {
+    const { batch = 500, ...rest } = options;
+    if (!(batch > 0)) throw new TypeError("`batch` must be more than 0.");
+    // (the loop may ask for a list of the same collection, which must not cancel this one)
+    for await (const part of this.parts<T>(batch, { requestKey: null, ...rest })) yield* part;
+  }
+
   /** Changes a record. When it is the signed-in one, `authStore.record` changes with it. */
   override async update<T = M>(id: string, body?: Update | FormData, options?: RecordOptions): Promise<T> {
     const record = await super.update<T>(id, body, options);

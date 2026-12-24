@@ -1,5 +1,14 @@
 import { SlonbaseError } from "./errors.js";
-import { formatDate, isFormData, normalizeOptions, onAbort, serializeQuery, toRequestBody } from "./internal.js";
+import {
+  checkPath,
+  formatDate,
+  isFormData,
+  normalizeOptions,
+  onAbort,
+  pause,
+  serializeQuery,
+  toRequestBody,
+} from "./internal.js";
 import { BatchService } from "./services/batch.js";
 import { CollectionService } from "./services/collections.js";
 import { FileService } from "./services/files.js";
@@ -18,9 +27,22 @@ export interface SlonbaseOptions {
   lang?: string;
   /** Sends every request in place of the global `fetch`. */
   fetch?: typeof fetch;
+  /** How many milliseconds to wait for an answer: by default, as long as `fetch` does. */
+  timeout?: number;
+  /**
+   * How often to try a read again when the network fails or the server is busy (`429`, `502`,
+   * `503` and `504`): 2 by default. Writes and sign-ins are never sent twice.
+   */
+  retries?: number;
   /** Reads realtime events where `fetch` can't stream an answer, as in React Native. */
   EventSource?: EventSourceConstructor;
 }
+
+const RETRIES = 2;
+const FIRST_RETRY_MS = 300;
+/** A server that asks to wait for longer is not asked again. */
+const MAX_RETRY_MS = 20_000;
+const BUSY = [429, 502, 503, 504];
 
 export interface BeforeSendResult {
   url?: string;
@@ -65,7 +87,7 @@ export class Slonbase<Schema extends object = {}> {
     this._options = options;
     this.baseURL = baseURL;
     this.lang = lang ?? options.lang ?? "en-US";
-    this.authStore = options.authStore ?? new LocalAuthStore();
+    this.authStore = options.authStore ?? new LocalAuthStore(undefined, this.buildURL("").replace(/\/+$/, ""));
 
     this.settings = new SettingsService(this);
     this.collections = new CollectionService(this);
@@ -156,8 +178,12 @@ export class Slonbase<Schema extends object = {}> {
     );
   }
 
-  /** The full address of a path of the API. */
+  /**
+   * The full address of a path of the API. A path can't have `.` or `..` in it, which would lead
+   * elsewhere: that is a `404` error, for every method.
+   */
   buildURL(path: string): string {
+    checkPath(path);
     let base = this.baseURL;
     if (typeof window !== "undefined" && window.location?.href && !/^https?:\/\//i.test(base)) {
       base = new URL(base || "/", window.location.href).href;
@@ -177,6 +203,19 @@ export class Slonbase<Schema extends object = {}> {
 
   /** Sends a request to any path, such as a route of your own, and returns its JSON. */
   async send<T = any>(path: string, options: SendOptions = {}): Promise<T> {
+    return this.exchange(path, options, false);
+  }
+
+  /**
+   * Like `send()`, for an answer that isn't JSON: resolves with the `Response` itself, once it has
+   * begun, to read as a text, a blob or a stream. An error status still rejects. It cancels no
+   * other request, and `afterSend` doesn't run.
+   */
+  async request(path: string, options: SendOptions = {}): Promise<Response> {
+    return this.exchange(path, { requestKey: null, ...options }, true);
+  }
+
+  private async exchange(path: string, options: SendOptions, raw: boolean): Promise<any> {
     if (this._keepAlive && !hasHeader(options.headers, "authorization")) await this._keepAlive();
 
     let request: AnyObject = { method: "GET", ...normalizeOptions(options) };
@@ -191,8 +230,10 @@ export class Slonbase<Schema extends object = {}> {
     if (request.headers["Authorization"] === "") delete request.headers["Authorization"];
 
     // cancelling, by the request's key and by the caller's own signal
-    const { requestKey, signal, ...rest } = request;
+    const { requestKey, signal, timeout = this._options.timeout ?? 0, retries = this._options.retries ?? RETRIES, ...rest } =
+      request;
     request = rest;
+    let url = this.buildURL(path);
     const controller = new AbortController();
     const key: string | null =
       requestKey === null || (requestKey === undefined && !this.autoCancel)
@@ -205,7 +246,7 @@ export class Slonbase<Schema extends object = {}> {
     const unlink = signal ? onAbort(signal, () => controller.abort(signal.reason)) : undefined;
     request.signal = controller.signal;
 
-    let url = this.buildURL(path);
+    let done = false;
     try {
       if (this.beforeSend) {
         const changed = await this.beforeSend(url, request);
@@ -219,31 +260,43 @@ export class Slonbase<Schema extends object = {}> {
         init.body = JSON.stringify(init.body);
       }
 
-      if (controller.signal.aborted) throw controller.signal.reason;
       const doFetch: typeof fetch = ownFetch ?? this._options.fetch ?? fetch;
-      const response = await doFetch(url, init as RequestInit);
-      let data: any = {};
-      const text = await response.text();
-      try {
-        if (text) data = JSON.parse(text);
-      } catch {
-        // not JSON: `afterSend` and the error have the response's status
+      const isRead = /^(get|head)$/i.test(init.method ?? "GET");
+      let answer: Answer;
+      for (let attempt = 0; ; attempt++) {
+        if (controller.signal.aborted) throw controller.signal.reason;
+        const isLast = !isRead || attempt >= retries;
+        let delay = FIRST_RETRY_MS * 2 ** attempt * (0.5 + Math.random() / 2);
+        try {
+          answer = await fetchAnswer(doFetch, url, init, timeout, raw);
+          if (isLast || !BUSY.includes(answer.response.status)) break;
+          delay = Math.max(delay, retryAfter(answer.response));
+          if (delay > MAX_RETRY_MS) break;
+        } catch (error) {
+          // (one that took too long would only add to what the server has to do)
+          if (isLast || controller.signal.aborted || error instanceof TimeoutError) throw error;
+        }
+        await pause(delay, controller.signal);
       }
 
+      const { response } = answer;
+      let { data } = answer;
       if (response.status === 401 && this.autoClear && sendsToken && this.authStore.token === token) {
         this.authStore.clear();
       }
-      if (this.afterSend) data = await this.afterSend(response, data, request);
+      if (this.afterSend && !raw) data = await this.afterSend(response, data, request);
       if (response.status >= 400) {
         throw new SlonbaseError({ url: response.url || url, status: response.status, response: data });
       }
-      return data as T;
+      done = true;
+      return raw ? response : data;
     } catch (error) {
       if (error instanceof SlonbaseError) throw error;
       // (a signal's own reason may be any value)
       throw new SlonbaseError({ url, isAbort: controller.signal.aborted, originalError: error });
     } finally {
-      unlink?.();
+      // (the caller's signal still ends the reading of an answer that was handed on)
+      if (!(raw && done)) unlink?.();
       if (key !== null && this.pending.get(key) === controller) this.pending.delete(key);
     }
   }
@@ -261,6 +314,66 @@ export class Slonbase<Schema extends object = {}> {
       if (this.pending.get(key) === controller) this.pending.delete(key);
     };
   }
+}
+
+class TimeoutError extends Error {}
+
+interface Answer {
+  response: Response;
+  data: any;
+}
+
+/** One try of a request. A `raw` answer that isn't an error is left to be read. */
+async function fetchAnswer(
+  doFetch: typeof fetch,
+  url: string,
+  init: AnyObject,
+  timeout: number,
+  raw: boolean,
+): Promise<Answer> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let unlink: (() => void) | undefined;
+  let signal: AbortSignal | undefined = init.signal;
+  let late: TimeoutError | undefined;
+  if (timeout > 0) {
+    const controller = new AbortController();
+    if (signal) unlink = onAbort(signal, () => controller.abort(init.signal.reason));
+    timer = setTimeout(() => {
+      late = new TimeoutError(`There was no answer within ${timeout} ms.`);
+      controller.abort(late);
+    }, timeout);
+    signal = controller.signal;
+  }
+  let isHandedOn = false;
+  try {
+    const response = await doFetch(url, { ...init, signal } as RequestInit);
+    if (raw && response.status < 400) {
+      isHandedOn = true;
+      return { response, data: undefined };
+    }
+    const text = await response.text();
+    let data: any = {};
+    try {
+      if (text) data = JSON.parse(text);
+    } catch {
+      // not JSON: `afterSend` and the error have the response's status
+    }
+    return { response, data };
+  } catch (error) {
+    // (some versions of `fetch` reject with an error of their own)
+    throw late ?? error;
+  } finally {
+    clearTimeout(timer);
+    if (!isHandedOn) unlink?.();
+  }
+}
+
+/** How long the server asks to wait, in milliseconds. */
+function retryAfter(response: Response): number {
+  const value = response.headers?.get("retry-after");
+  if (!value) return 0;
+  const ms = /^\d+$/.test(value.trim()) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return ms > 0 ? ms : 0;
 }
 
 function isAuthStore(value: unknown): value is BaseAuthStore {
@@ -298,7 +411,9 @@ function numberText(value: number): string {
 function filterValue(value: unknown): string {
   if (value === null || value === undefined) return "null";
   if (typeof value === "number") return numberText(value);
-  if (typeof value === "boolean" || typeof value === "bigint") return String(value);
+  if (typeof value === "boolean") return String(value);
+  // (a longer number is a double in a filter, and loses digits, unless it is quoted)
+  if (typeof value === "bigint") return BigInt.asIntN(54, value) === value ? String(value) : `'${value}'`;
   const text = value instanceof Date ? formatDate(value) : typeof value === "string" ? value : JSON.stringify(value);
   // What is written must end where it should whether or not a server takes a backslash before
   // another one as an escape. That needs an odd number of them before a quote within the text,

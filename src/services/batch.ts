@@ -1,4 +1,4 @@
-import { hasFiles, isFile, isFormData, normalizeOptions, joined, serializeQuery, withBody } from "../internal.js";
+import { checkPath, hasFiles, isFile, isFormData, normalizeOptions, joined, serializeQuery, withBody } from "../internal.js";
 import type { AnyObject, BodyParams, CreateOf, RecordOptions, SendOptions, UpdateOf, UpsertOptions } from "../types.js";
 import { BaseService, encode } from "./base.js";
 
@@ -72,6 +72,7 @@ export class SubBatchService<Create = AnyObject, Update = AnyObject> {
     const { headers, query } = normalizeOptions(options);
     const search = serializeQuery(query);
     const url = `/api/collections/${encode(this.collectionIdOrName)}/records${path}${search ? `?${search}` : ""}`;
+    checkPath(url);
     this.requests.push({ method, url, headers, ...splitFiles(withBody(method, formToObject(body as BodyParams), options).body) });
   }
 }

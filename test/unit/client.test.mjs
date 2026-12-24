@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { admin } from "../../dist/admin.js";
 import { SlonbaseError, ClientResponseError } from "../../dist/index.js";
 import { inAnHour, json, mocked, token } from "./helpers.mjs";
 
@@ -64,6 +65,9 @@ test("filter() writes numbers without an exponent", () => {
     assert.equal(sb.filter("{:n}", { n: number }), text);
     assert.equal(Number(text), number);
   }
+  // (a filter takes a longer number for a double, unless it is quoted)
+  assert.equal(sb.filter("{:n}", { n: -(2n ** 53n) }), "-9007199254740992");
+  assert.equal(sb.filter("{:n}", { n: 2n ** 53n + 1n }), "'9007199254740993'");
   assert.throws(() => sb.filter("{:n}", { n: NaN }), TypeError);
   assert.throws(() => sb.filter("{:n}", { n: -Infinity }), TypeError);
 });
@@ -268,4 +272,157 @@ test("with cancelling off, no built-in key cancels anything", async () => {
   sb.autoCancellation(false);
   const find = () => sb.collection("posts").getFirstListItem("a = 1");
   assert.deepEqual(await Promise.all([find(), find()]), [{ id: "a" }, { id: "a" }]);
+});
+
+test("an id can't lead to another address", async () => {
+  const { sb, requests } = mocked();
+  const posts = sb.collection("posts");
+  const ops = admin(sb);
+  for (const id of ["..", ".", "%2e%2E", ".%2e"]) {
+    const isEncoded = id.includes("%");
+    for (const call of [
+      () => posts.getOne(id),
+      () => posts.update(id, { listRule: "" }),
+      () => posts.delete(id),
+      () => posts.revokeTokens(id),
+      () => sb.collection(id).getList(),
+      () => sb.collections.delete(id),
+      () => sb.backups.restore(id),
+      () => ops.projects.delete(id),
+      async () => sb.files.getURL({ id, collectionId: "c" }, "a.png"),
+    ]) {
+      const err = await call().catch((e) => e);
+      // (one that is encoded already is encoded again, and means itself)
+      if (!isEncoded) assert.equal(err.status, 404, id);
+    }
+    assert.throws(() => sb.createBatch().collection("posts").delete(isEncoded ? ".." : id), { status: 404 });
+    assert.equal((await sb.send(`/my/${id}/route`).catch((e) => e)).status, 404, id);
+  }
+  for (const { url } of requests) assert.match(url, /%25/);
+  for (const path of ["/a/..\\b", "/a/.\t./b", "/a/..?x=1", "..", "/a/.. ", "/a/..\x01"]) {
+    assert.equal((await sb.send(path).catch((e) => e)).status, 404, path);
+  }
+  requests.length = 0;
+  for (const path of ["/a/...", "/a/..b", "/a?x=/../", "/a/.well-known"]) await sb.send(path);
+  await posts.getOne("a..b");
+  assert.equal(requests.length, 5);
+  for (const call of [() => posts.update("", {}), () => posts.delete("")]) {
+    assert.equal((await call().catch((e) => e)).status, 404);
+  }
+  assert.equal(requests.length, 5);
+});
+
+test("reads are tried again, and writes never are", async () => {
+  const quick = { headers: { "Retry-After": "0" } };
+  for (const failure of [429, 502, 503, 504, 0]) {
+    const answer = (_, n) => {
+      if (n === 2) return { ok: true };
+      if (failure === 0) throw new TypeError("no network");
+      return new Response("{}", { status: failure, ...quick });
+    };
+    const read = mocked(answer);
+    assert.deepEqual(await read.sb.send("/x"), { ok: true });
+    assert.equal(read.requests.length, 2);
+    for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
+      const write = mocked(answer);
+      assert.equal((await write.sb.send("/x", { method }).catch((e) => e)).status, failure);
+      assert.equal(write.requests.length, 1, method);
+    }
+  }
+  for (const [status, count] of [[400, 1], [404, 1], [500, 1], [503, 3]]) {
+    const { sb, requests } = mocked(() => new Response("{}", { status }));
+    assert.equal((await sb.send("/x").catch((e) => e)).status, status);
+    assert.equal(requests.length, count, String(status));
+  }
+  // not when it is turned off, or when the server asks to wait for long
+  const busy = () => new Response("{}", { status: 503, headers: { "Retry-After": "120" } });
+  const later = mocked(busy);
+  await later.sb.send("/x").catch(() => {});
+  assert.equal(later.requests.length, 1);
+  const off = mocked(() => new Response("{}", { status: 503 }), { retries: 0 });
+  await off.sb.send("/x").catch(() => {});
+  assert.equal(off.requests.length, 1);
+  assert.equal(off.requests[0].url, "https://app.test/x");
+});
+
+test("cancelling ends the wait between tries", async () => {
+  const { sb, requests } = mocked(() => new Response("{}", { status: 503, headers: { "Retry-After": "10" } }));
+  const controller = new AbortController();
+  const read = sb.send("/x", { signal: controller.signal }).catch((e) => e);
+  await new Promise((r) => setTimeout(r, 20));
+  controller.abort();
+  assert.equal((await read).isAbort, true);
+  assert.equal(requests.length, 1);
+});
+
+test("a timeout", async () => {
+  const slow = ({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  const { sb, requests } = mocked(slow, { timeout: 20 });
+  const err = await sb.send("/x").catch((e) => e);
+  assert.deepEqual([err.status, err.isAbort], [0, false]);
+  assert.match(err.message, /within 20 ms/);
+  assert.equal(requests.length, 1, "it would only add to the load");
+  const own = await sb.send("/x", { method: "POST", timeout: 5 }).catch((e) => e);
+  assert.match(own.message, /within 5 ms/);
+  assert.equal(requests[1].url, "https://app.test/x");
+  // someone's own signal still cancels
+  const cancelled = await sb.send("/x", { signal: AbortSignal.timeout(5), timeout: 1000 }).catch((e) => e);
+  assert.equal(cancelled.isAbort, true);
+  // some versions of `fetch` reject with an error of their own
+  const other = mocked(
+    ({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")))),
+    { timeout: 5 },
+  );
+  const late = await other.sb.send("/x").catch((e) => e);
+  assert.deepEqual([other.requests.length, late.isAbort], [1, false]);
+  assert.match(late.message, /within 5 ms/);
+});
+
+test("request() gives the answer itself", async () => {
+  const { sb, requests } = mocked(({ url }) =>
+    url.includes("missing") ? json(404, { message: "No." }) : new Response("a,b", { headers: { "Content-Type": "text/csv" } }),
+  );
+  sb.afterSend = () => assert.fail("it is for JSON");
+  assert.equal(await (await sb.request("/report", { year: 2030 })).text(), "a,b");
+  assert.equal(requests[0].url, "https://app.test/report?year=2030");
+  const err = await sb.request("/missing").catch((e) => e);
+  assert.deepEqual([err.status, err.message], [404, "No."]);
+  const file = await sb.files.download({ id: "r1", collectionId: "c1" }, "a b.csv", { token: "t" });
+  assert.equal(await file.text(), "a,b");
+  assert.equal(requests.at(-1).url, "https://app.test/api/files/c1/r1/a%20b.csv?token=t");
+  assert.equal((await sb.files.download({}, "a.csv").catch((e) => e)).status, 404);
+});
+
+test("lists by cursor", async () => {
+  const pages = { "": ["a", "b"], c1: ["c"], c2: ["d"] };
+  const next = { "": "c1", c1: "c2", c2: "" };
+  const answer = ({ url }) => {
+    const cursor = new URL(url).searchParams.get("cursor");
+    // (a page may be short before the end)
+    return { perPage: 2, items: pages[cursor], cursor: next[cursor] };
+  };
+  const { sb } = mocked(answer);
+  assert.deepEqual(await sb.collection("posts").getFullList(), ["a", "b", "c", "d"]);
+
+  const seen = [];
+  const each = mocked(answer);
+  for await (const item of each.sb.collection("posts").iterate({ batch: 2, sort: "-created" })) {
+    seen.push(item);
+    if (item === "c") break;
+  }
+  assert.deepEqual(seen, ["a", "b", "c"]);
+  assert.equal(each.requests.length, 2, "pages are asked for as they are needed");
+  assert.match(each.requests[0].url, /perPage=2&.*sort=-created/);
+  await assert.rejects(() => sb.collection("posts").iterate({ batch: 0 }).next(), TypeError);
+
+  // an order without cursors goes by pages
+  const random = mocked(({ url }, n) =>
+    url.includes("cursor") ? json(400, { message: "A cursor can't page a random order." }) : { perPage: 2, items: n === 2 ? [1, 2] : [3] },
+  );
+  assert.deepEqual(await random.sb.collection("posts").getFullList({ sort: "@random" }), [1, 2, 3]);
+  assert.equal(random.requests.length, 3);
+  // and collections have none
+  const { sb: other, requests } = mocked(() => ({ perPage: 2, items: [] }));
+  await other.collections.getFullList();
+  assert.doesNotMatch(requests[0].url, /cursor/);
 });

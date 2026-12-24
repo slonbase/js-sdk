@@ -1,6 +1,6 @@
 // The services that run an installation. They are for superusers, except the health check.
 import type { AnyObject, CommonOptions, ListOptions, ListResult, LogModel, LogStatsOptions } from "../types.js";
-import { BaseService, encode, notFound } from "./base.js";
+import { BaseService, encode, notFound, withBody } from "./base.js";
 
 export interface HealthCheckResponse {
   code: number;
@@ -58,6 +58,48 @@ export class SettingsService extends BaseService {
       ...options,
     });
   }
+
+  /** An email as it would be sent, with sample values. */
+  previewMail(body: MailPreview, options?: CommonOptions): Promise<{ subject: string; html: string }> {
+    return this.client.send("/api/settings/mail/preview", { method: "POST", body, requestKey: null, ...options });
+  }
+
+  /** Which rate limits a request counts against. `audience` is `@auth` for someone signed in. */
+  explainRateLimits(
+    request: { method: string; path: string; audience?: "@auth" | "@guest" },
+    options?: CommonOptions,
+  ): Promise<RateLimitExplanation> {
+    return this.client.send("/api/settings/rate-limits/explain", {
+      method: "POST",
+      body: request,
+      requestKey: null,
+      ...options,
+    });
+  }
+}
+
+export interface MailPreview {
+  /** An auth collection, with the name of one of its templates. */
+  collection?: string;
+  template?: "verification" | "password-reset" | "email-change" | "otp" | "login-alert";
+  /** What isn't saved yet, in place of the template's. */
+  subject?: string;
+  body?: string;
+  layout?: { enabled?: boolean; html?: string };
+}
+
+export interface RateLimitRule {
+  label: string;
+  audience: string;
+  duration: number;
+  maxRequests: number;
+}
+
+export interface RateLimitExplanation extends AnyObject {
+  /** Whether rate limits are on. */
+  enabled: boolean;
+  /** Every rule the request counts against. */
+  rules: RateLimitRule[];
 }
 
 export interface HourlyStats {
@@ -114,10 +156,23 @@ export class BackupService extends BaseService {
     return true;
   }
 
-  /** REPLACES the installation's data with the backup's, and restarts it. */
-  async restore(key: string, options?: CommonOptions): Promise<boolean> {
-    await this.client.send(`/api/backups/${encode(key)}/restore`, { method: "POST", ...options });
+  /**
+   * REPLACES the installation's data with the backup's, and restarts it. A backup encrypted for an
+   * offline key needs the text of its `identity` file.
+   */
+  async restore(key: string, options: CommonOptions & { identity?: string } = {}): Promise<boolean> {
+    // (taken out, as other options go in the address)
+    const { identity, ...rest } = options;
+    const path = `/api/backups/${encode(key)}/restore`;
+    await this.client.send(path, withBody("POST", identity ? { identity } : undefined, rest));
     return true;
+  }
+
+  /** Fetches a backup, for an owner who is signed in: stream it with `response.body`. */
+  async download(key: string, options: CommonOptions = {}): Promise<Response> {
+    if (!key) throw notFound(this.client.buildURL("/api/backups/"));
+    const token = await this.client.files.getToken({ requestKey: null });
+    return this.client.request(`/api/backups/${encode(key)}`, { ...options, query: { ...options.query, token } });
   }
 
   /** The address to download a backup from, with a superuser's file token. */
@@ -158,9 +213,25 @@ export interface SQLResult {
   truncated: boolean;
 }
 
+export interface SQLStatus extends AnyObject {
+  enabled: boolean;
+  /** Whether it may change data. */
+  writes: boolean;
+  defaultRows: number;
+  maxRows: number;
+  timeoutSeconds: number;
+}
+
 /** The SQL console, where it is turned on. For owners. */
 export class SQLService extends BaseService {
-  run(query: string, options?: CommonOptions): Promise<SQLResult> {
-    return this.client.send("/api/sql", { method: "POST", body: { query }, ...options });
+  /** Runs a statement. `maxRows` is how many rows to return at most. */
+  run(query: string, options: CommonOptions & { maxRows?: number } = {}): Promise<SQLResult> {
+    const { maxRows, ...rest } = options;
+    return this.client.send("/api/sql", { method: "POST", body: { query, maxRows }, ...rest });
+  }
+
+  /** Whether the console is on, whether it may write, and its limits. */
+  getStatus(options?: CommonOptions): Promise<SQLStatus> {
+    return this.client.send("/api/sql", { method: "GET", ...options });
   }
 }
