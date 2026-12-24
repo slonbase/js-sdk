@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # the server the tests run against, and its archive's hash from the release's SHA256SUMS
+  SLONBASE_VERSION: "2.8.2"
+  SLONBASE_SHA256: "89039a186974ec30317f6ccf3c9cd7c716a8cf36c058635ffa5f4286816f425b"
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  server:
+    name: server (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [server, browser, runtimes, compat]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Get slonbase
+        run: |
+          mkdir -p "$RUNNER_TEMP/slonbase" && cd "$RUNNER_TEMP/slonbase"
+          archive="slonbase-${SLONBASE_VERSION}-linux-amd64.tar.gz"
+          curl --retry 5 --retry-all-errors -fsSLO "https://github.com/ayeshrodz/slonbase/releases/download/v${SLONBASE_VERSION}/${archive}"
+          echo "${SLONBASE_SHA256}  ${archive}" | sha256sum -c -
+          tar xzf "$archive"
+          echo "SLONBASE_BIN=$(find "$PWD" -name slonbase -type f)" >> "$GITHUB_ENV"
+      - if: matrix.suite == 'server'
+        run: scripts/test-server.sh
+      - if: matrix.suite == 'browser'
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          scripts/test-server.sh test/browser/browser.test.mjs
+      - if: matrix.suite == 'runtimes'
+        run: |
+          npm install --global bun@1.5.0 deno@2.9.10
+          scripts/test-server.sh test/runtimes/runtimes.test.mjs
+      - if: matrix.suite == 'compat'
+        run: |
+          git clone --quiet --depth 1 --branch "v${SLONBASE_VERSION}" https://github.com/ayeshrodz/slonbase "$RUNNER_TEMP/repo"
+          SLONBASE_REPO="$RUNNER_TEMP/repo" scripts/test-compat.sh

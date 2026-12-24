@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { eventParser } from "../../dist/services/realtime.js";
+import { inAnHour, json, mocked, token } from "./helpers.mjs";
+
+const until = async (check) => {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error("timed out");
+};
+
+/** A client on a server whose streams the test holds, and what the server was told. */
+function live({ post = () => ({}), open = () => true, options = {} } = {}) {
+  const streams = [];
+  const told = [];
+  const { sb } = mocked(async ({ method, body, signal }) => {
+    if (method === "POST") {
+      told.push(JSON.parse(body));
+      return post(told.length);
+    }
+    const stream = { id: `client${streams.length + 1}` };
+    streams.push(stream);
+    if (!open(streams.length)) return json(503, {});
+    const encoder = new TextEncoder();
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          stream.send = (event, data) => controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+          stream.end = () => controller.close();
+          signal.addEventListener("abort", () => { stream.aborted = true; controller.error(signal.reason); });
+          stream.send("PB_CONNECT", { clientId: stream.id });
+        },
+      }),
+    );
+  }, options);
+  return { sb, streams, told };
+}
+
+test("an event stream in pieces", () => {
+  const events = [];
+  const parse = eventParser((name, data) => events.push([name, data]));
+  const text = ": hi\r\n\r\nid:1\r\nevent: a\r\ndata: one\r\ndata:two\r\n\r\ndata: plain\n\nevent: none\n\nevent: b\rdata: 3\r\r";
+  for (const char of text + "\n") parse(char);
+  assert.deepEqual(events, [["a", "one\ntwo"], ["message", "plain"], ["b", "3"]]);
+});
+
+test("subscriptions made together are sent together", async () => {
+  const { sb, streams, told } = live();
+  const seen = [];
+  const [stopA, stopB] = await Promise.all([
+    sb.collection("posts").subscribe("*", (e) => seen.push(["a", e.action])),
+    sb.collection("posts").subscribe("*", (e) => seen.push(["b", e.action])),
+    sb.collection("tags").subscribe("t1", () => {}, { filter: "x = 1", headers: { "X-A": "1" } }),
+  ]);
+  assert.equal(streams.length, 1);
+  assert.equal(told.length, 1);
+  const options = encodeURIComponent('{"query":{"filter":"x = 1"},"headers":{"X-A":"1"}}');
+  assert.deepEqual(told[0], { clientId: "client1", subscriptions: ["posts/*", `tags/t1?options=${options}`] });
+  streams[0].send("posts/*", { action: "create" });
+  await until(() => seen.length === 2);
+  await stopA();
+  assert.equal(told.length, 1, "the topic is still wanted");
+  streams[0].send("posts/*", { action: "update" });
+  await until(() => seen.length === 3);
+  assert.deepEqual(seen[2], ["b", "update"]);
+  await stopB();
+  assert.equal(told.length, 2);
+  await sb.collection("tags").unsubscribe();
+  assert.equal(streams[0].aborted, true);
+  assert.equal(sb.realtime.isConnected, false);
+});
+
+test("a lost connection comes back", async () => {
+  const { sb, streams, told } = live({ open: (n) => n !== 2 });
+  const events = [];
+  sb.realtime.onDisconnect = (topics) => events.push(["lost", topics]);
+  sb.realtime.onReconnect = () => events.push(["back"]);
+  const seen = [];
+  await sb.realtime.subscribe("posts/*", (e) => seen.push(e));
+  streams[0].end();
+  // (the second try is refused, the third works)
+  await until(() => events.length === 2);
+  assert.deepEqual(events, [["lost", ["posts/*"]], ["back"]]);
+  assert.deepEqual(told.map((t) => t.clientId), ["client1", "client3"]);
+  streams[2].send("posts/*", 1);
+  await until(() => seen.length === 1);
+  await sb.realtime.unsubscribe();
+  assert.deepEqual(events.at(-1), ["lost", []]);
+});
+
+test("a subscription that fails while the connection is down leaves the others", async () => {
+  let up = true;
+  const { sb, streams } = live({ open: () => up });
+  await sb.realtime.subscribe("a", () => {});
+  up = false;
+  streams[0].end();
+  await until(() => !sb.realtime.isConnected);
+  await assert.rejects(sb.realtime.subscribe("b", () => {}));
+  up = true;
+  await until(() => sb.realtime.isConnected);
+  await sb.realtime.unsubscribe();
+});
+
+test("a first connection that fails is an error", async () => {
+  const { sb } = live({ open: () => false });
+  const err = await sb.realtime.subscribe("posts/*", () => {}).catch((e) => e);
+  assert.equal(err.status, 503);
+  const refused = live({ post: () => json(403, { message: "No." }) });
+  const no = await refused.sb.realtime.subscribe("posts/*", () => {}).catch((e) => e);
+  assert.equal(no.message, "No.");
+  assert.equal(refused.streams[0].aborted, true, "the stream isn't left open");
+});
+
+test("signing in as someone else connects again, a new token doesn't", async () => {
+  const { sb, streams } = live();
+  await sb.realtime.subscribe("posts/*", () => {});
+  sb.authStore.save(token({ id: "u1", exp: inAnHour() }));
+  await until(() => streams.length === 2 && sb.realtime.isConnected);
+  assert.equal(streams[0].aborted, true);
+  sb.authStore.save(token({ id: "u1", exp: inAnHour() + 1 }));
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(streams.length, 2);
+  await sb.realtime.unsubscribe();
+});
+
+test("listeners by function and by prefix", async () => {
+  const { sb, told } = live();
+  const one = () => {};
+  await sb.realtime.subscribe("posts/1", one);
+  await sb.realtime.subscribe("posts/2", one, { fields: "id" });
+  await sb.realtime.subscribe("postscript/1", one);
+  await sb.realtime.unsubscribeByTopicAndListener("posts/1", one);
+  assert.equal(told.at(-1).subscriptions.length, 2);
+  await sb.collection("posts").unsubscribe();
+  assert.deepEqual(told.at(-1).subscriptions, ["postscript/1"]);
+  await sb.realtime.unsubscribe();
+});
+
+test("an EventSource, where fetch can't stream", async () => {
+  const sources = [];
+  class Source {
+    listeners = {};
+    constructor(url) {
+      this.url = url;
+      sources.push(this);
+      setTimeout(() => this.emit("PB_CONNECT", { clientId: "es" }));
+    }
+    addEventListener(name, listener) { this.listeners[name] = listener; }
+    emit(name, data) { this.listeners[name]?.({ data: JSON.stringify(data) }); }
+    close() { this.closed = true; }
+  }
+  const { sb } = mocked(({ body }) => (told0.push(JSON.parse(body)), {}), { EventSource: Source });
+  const seen = [];
+  await sb.realtime.subscribe("a", (e) => seen.push(e));
+  await sb.realtime.subscribe("b", (e) => seen.push(e));
+  sources[0].emit("a", 1);
+  sources[0].emit("b", 2);
+  assert.deepEqual(seen, [1, 2]);
+  assert.equal(told0.at(-1).clientId, "es");
+  await sb.realtime.unsubscribe();
+  assert.equal(sources[0].closed, true);
+});
+const told0 = [];

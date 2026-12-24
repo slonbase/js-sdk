@@ -1,0 +1,55 @@
+{
+  "name": "slonbase",
+  "version": "0.1.0",
+  "description": "The JavaScript and TypeScript client for slonbase, the open-source backend platform on PostgreSQL.",
+  "keywords": [
+    "slonbase",
+    "postgresql",
+    "postgres",
+    "backend",
+    "baas",
+    "realtime",
+    "auth",
+    "sdk"
+  ],
+  "homepage": "https://slonbase.com/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slonbase/js-sdk.git"
+  },
+  "bugs": "https://github.com/slonbase/js-sdk/issues",
+  "license": "Apache-2.0",
+  "author": "Ayesh Rodrigo",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./script": "./dist/slonbase.global.js",
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "unpkg": "./dist/slonbase.global.js",
+  "jsdelivr": "./dist/slonbase.global.js",
+  "files": [
+    "dist",
+    "CHANGELOG.md",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && tsc -p test/types && node --test \"test/unit/*.test.mjs\"",
+    "test:server": "npm run build && scripts/test-server.sh",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright": "^1.63.0",
+    "typescript": "^7.1.2"
+  }
+}

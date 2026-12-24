@@ -1,0 +1,273 @@
+import { SlonbaseError } from "./errors.js";
+import { formatDate, isFormData, normalizeOptions, onAbort, serializeQuery, toRequestBody } from "./internal.js";
+import { BatchService } from "./services/batch.js";
+import { CollectionService } from "./services/collections.js";
+import { FileService } from "./services/files.js";
+import { RealtimeService, type EventSourceConstructor } from "./services/realtime.js";
+import { RecordService } from "./services/records.js";
+import { BackupService, CronService, HealthService, LogService, SettingsService, SQLService } from "./services/system.js";
+import { BaseAuthStore } from "./stores/base.js";
+import { LocalAuthStore } from "./stores/local.js";
+import type { AnyObject, FileOptions, RecordModel, SendOptions } from "./types.js";
+
+export interface SlonbaseOptions {
+  /** Where the sign-in is kept: by default the browser's local storage, or memory on a server. */
+  authStore?: BaseAuthStore | null;
+  /** The language of messages, sent as `Accept-Language` (`en-US`). */
+  lang?: string;
+  /** Sends every request in place of the global `fetch`. */
+  fetch?: typeof fetch;
+  /** Reads realtime events where `fetch` can't stream an answer, as in React Native. */
+  EventSource?: EventSourceConstructor;
+}
+
+export interface BeforeSendResult {
+  url?: string;
+  options?: AnyObject;
+}
+
+/** A connection to one slonbase installation or project. */
+export class Slonbase {
+  baseURL: string;
+  authStore: BaseAuthStore;
+  lang: string;
+
+  /** Runs before each request, and can change its address and options. */
+  beforeSend?: (url: string, options: AnyObject) => BeforeSendResult | void | Promise<BeforeSendResult | void>;
+  /** Runs after each answer, and returns the data to hand on. */
+  afterSend?: (response: Response, data: any, options: AnyObject) => any;
+
+  readonly settings: SettingsService;
+  readonly collections: CollectionService;
+  readonly files: FileService;
+  readonly logs: LogService;
+  readonly realtime: RealtimeService;
+  readonly health: HealthService;
+  readonly backups: BackupService;
+  readonly crons: CronService;
+  readonly sql: SQLService;
+
+  /** @internal */
+  readonly _options: SlonbaseOptions;
+  /** @internal Renews a superuser's session before a request (see `autoRefreshThreshold`). */
+  _keepAlive: (() => Promise<void>) | null = null;
+
+  private pending = new Map<string, AbortController>();
+  private autoCancel = true;
+  private autoClear = true;
+
+  constructor(baseURL = "/", authStore?: BaseAuthStore | SlonbaseOptions | null, lang?: string) {
+    const options: SlonbaseOptions = isAuthStore(authStore) ? { authStore } : { ...authStore };
+    this._options = options;
+    this.baseURL = baseURL;
+    this.lang = lang ?? options.lang ?? "en-US";
+    this.authStore = options.authStore ?? new LocalAuthStore();
+
+    this.settings = new SettingsService(this);
+    this.collections = new CollectionService(this);
+    this.files = new FileService(this);
+    this.logs = new LogService(this);
+    this.realtime = new RealtimeService(this);
+    this.health = new HealthService(this);
+    this.backups = new BackupService(this);
+    this.crons = new CronService(this);
+    this.sql = new SQLService(this);
+  }
+
+  /** @deprecated Use `baseURL`. */
+  get baseUrl(): string {
+    return this.baseURL;
+  }
+  set baseUrl(url: string) {
+    this.baseURL = url;
+  }
+
+  /** @deprecated Use `collection("_superusers")`. */
+  get admins(): RecordService {
+    return this.collection("_superusers");
+  }
+
+  /** The records of a collection, by its name or id. */
+  collection<T = RecordModel>(idOrName: string): RecordService<T> {
+    return new RecordService<T>(this, idOrName);
+  }
+
+  /** Several creates, updates, upserts and deletes that all apply, or none. */
+  createBatch(): BatchService {
+    return new BatchService(this);
+  }
+
+  /**
+   * Whether starting a request cancels one with the same method and path that has no answer yet.
+   * It is on by default; `requestKey` sets it for a single request.
+   */
+  autoCancellation(enable: boolean): this {
+    this.autoCancel = enable;
+    return this;
+  }
+
+  /** Whether a `401` for the stored token signs out. It is on by default. */
+  autoClearAuthStore(enable: boolean): this {
+    this.autoClear = enable;
+    return this;
+  }
+
+  cancelRequest(requestKey: string): this {
+    this.pending.get(requestKey)?.abort();
+    this.pending.delete(requestKey);
+    return this;
+  }
+
+  cancelAllRequests(): this {
+    for (const key of [...this.pending.keys()]) this.cancelRequest(key);
+    return this;
+  }
+
+  /**
+   * Puts values in a filter, quoted as they need to be: write `{:name}` in the filter for each.
+   * Use it for anything a user typed. It throws a `TypeError` for a text that ends with a
+   * backslash, which the filter syntax can't express.
+   *
+   * ```js
+   * sb.filter("title ~ {:text} && created > {:since}", { text, since: new Date(0) })
+   * ```
+   */
+  filter(raw: string, params: AnyObject = {}): string {
+    // (one pass, so that a value that looks like a placeholder stays as it is)
+    return raw.replace(/\{:([^{}]+)\}/g, (placeholder, name: string) =>
+      Object.hasOwn(params, name) ? filterValue(params[name]) : placeholder,
+    );
+  }
+
+  /** The full address of a path of the API. */
+  buildURL(path: string): string {
+    let base = this.baseURL;
+    if (typeof window !== "undefined" && window.location?.href && !/^https?:\/\//i.test(base)) {
+      base = new URL(base || "/", window.location.href).href;
+    }
+    return base.replace(/\/+$/, "") + "/" + path.replace(/^\/+/, "");
+  }
+
+  /** @deprecated Use `buildURL()`. */
+  buildUrl(path: string): string {
+    return this.buildURL(path);
+  }
+
+  /** @deprecated Use `files.getURL()`. */
+  getFileUrl(record: AnyObject, filename: string, options: FileOptions = {}): string {
+    return this.files.getURL(record, filename, options);
+  }
+
+  /** Sends a request to any path, such as a route of your own, and returns its JSON. */
+  async send<T = any>(path: string, options: SendOptions = {}): Promise<T> {
+    if (this._keepAlive && !hasHeader(options.headers, "authorization")) await this._keepAlive();
+
+    let request: AnyObject = { method: "GET", ...normalizeOptions(options) };
+    request.body = toRequestBody(request.body);
+    if (request.body !== undefined && request.body !== null && !isFormData(request.body)) {
+      if (!hasHeader(request.headers, "content-type")) request.headers["Content-Type"] = "application/json";
+    }
+    if (!hasHeader(request.headers, "accept-language")) request.headers["Accept-Language"] = this.lang;
+    const token = this.authStore.token;
+    const sendsToken = Boolean(token) && !hasHeader(request.headers, "authorization");
+    if (sendsToken) request.headers["Authorization"] = token;
+    if (request.headers["Authorization"] === "") delete request.headers["Authorization"];
+
+    // cancelling, by the request's key and by the caller's own signal
+    const { requestKey, signal, ...rest } = request;
+    request = rest;
+    const controller = new AbortController();
+    const key: string | null =
+      requestKey === null || (requestKey === undefined && !this.autoCancel)
+        ? null
+        : (requestKey ?? `${request.method} ${path.split("?")[0]}`);
+    if (key !== null) {
+      this.cancelRequest(key);
+      this.pending.set(key, controller);
+    }
+    const unlink = signal ? onAbort(signal, () => controller.abort(signal.reason)) : undefined;
+    request.signal = controller.signal;
+
+    let url = this.buildURL(path);
+    try {
+      if (this.beforeSend) {
+        const changed = await this.beforeSend(url, request);
+        url = changed?.url ?? url;
+        request = changed?.options ?? request;
+      }
+      const { query, fetch: ownFetch, ...init } = request;
+      const search = query ? serializeQuery(query) : "";
+      if (search) url += (url.includes("?") ? "&" : "?") + search;
+      if (init.body !== null && typeof init.body === "object" && isJSONBody(init.body)) {
+        init.body = JSON.stringify(init.body);
+      }
+
+      if (controller.signal.aborted) throw controller.signal.reason;
+      const doFetch: typeof fetch = ownFetch ?? this._options.fetch ?? fetch;
+      const response = await doFetch(url, init as RequestInit);
+      let data: any = {};
+      const text = await response.text();
+      try {
+        if (text) data = JSON.parse(text);
+      } catch {
+        // not JSON: `afterSend` and the error have the response's status
+      }
+
+      if (response.status === 401 && this.autoClear && sendsToken && this.authStore.token === token) {
+        this.authStore.clear();
+      }
+      if (this.afterSend) data = await this.afterSend(response, data, request);
+      if (response.status >= 400) {
+        throw new SlonbaseError({ url: response.url || url, status: response.status, response: data });
+      }
+      return data as T;
+    } catch (error) {
+      if (error instanceof SlonbaseError) throw error;
+      // (a signal's own reason may be any value)
+      throw new SlonbaseError({ url, isAbort: controller.signal.aborted, originalError: error });
+    } finally {
+      unlink?.();
+      if (key !== null && this.pending.get(key) === controller) this.pending.delete(key);
+    }
+  }
+
+  /** @internal Lets something other than a request be cancelled by its key. */
+  _track(key: string, controller: AbortController): () => void {
+    this.cancelRequest(key);
+    this.pending.set(key, controller);
+    return () => {
+      if (this.pending.get(key) === controller) this.pending.delete(key);
+    };
+  }
+}
+
+function isAuthStore(value: unknown): value is BaseAuthStore {
+  return value instanceof BaseAuthStore || typeof (value as { save?: unknown } | null | undefined)?.save === "function";
+}
+
+function hasHeader(headers: AnyObject | undefined, name: string): boolean {
+  if (!headers) return false;
+  if (typeof Headers !== "undefined" && headers instanceof Headers) return headers.has(name);
+  return Object.keys(headers).some((key) => key.toLowerCase() === name);
+}
+
+/** Whether a body is data to write as JSON, and not something `fetch` sends as it is. */
+function isJSONBody(body: object): boolean {
+  if (isFormData(body)) return false;
+  if (typeof Blob !== "undefined" && body instanceof Blob) return false;
+  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) return false;
+  if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) return false;
+  return !(body instanceof ArrayBuffer || ArrayBuffer.isView(body));
+}
+
+function filterValue(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
+  const text = value instanceof Date ? formatDate(value) : typeof value === "string" ? value : JSON.stringify(value);
+  // In a filter `\\'` is a quote and nothing escapes a backslash, so a text that ends with one would
+  // leave its quotes open, and the next value could add conditions of its own.
+  if (text.endsWith("\\")) {
+    throw new TypeError("A filter can't hold a text that ends with a backslash.");
+  }
+  return `'${text.replace(/'/g, "\\'")}'`;
+}

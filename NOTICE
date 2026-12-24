@@ -1,0 +1,5 @@
+slonbase JavaScript SDK
+Copyright 2026 Ayesh Rodrigo
+
+The names and arguments of many methods follow the PocketBase JavaScript SDK, so that apps written
+for it can move over. This is a separate implementation. slonbase isn't affiliated with PocketBase.

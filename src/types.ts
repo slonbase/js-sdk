@@ -1,0 +1,166 @@
+export type AnyObject = Record<string, any>;
+
+/** What a request can be sent with. */
+export interface SendOptions extends Omit<RequestInit, "body" | "headers"> {
+  /** Sends the request in place of the client's `fetch`. */
+  fetch?: typeof fetch;
+  headers?: Record<string, string>;
+  /** An object is sent as JSON, or as a form when it holds files. */
+  body?: any;
+  /** Query parameters. Empty values are left out. */
+  query?: AnyObject;
+  /**
+   * Names the request for cancelling: starting another one with the same key cancels it.
+   * `null` turns that off for this request. The default is the method and path.
+   */
+  requestKey?: string | null;
+  /** Any other option is sent as a query parameter. */
+  [key: string]: any;
+}
+
+export interface CommonOptions extends SendOptions {
+  /** The fields to return, separated by commas. */
+  fields?: string;
+}
+
+export interface ListOptions extends CommonOptions {
+  sort?: string;
+  filter?: string;
+  /** Doesn't count the total, which makes large lists faster (`totalItems` is then -1). */
+  skipTotal?: boolean;
+}
+
+export interface FullListOptions extends ListOptions {
+  /** How many records to ask for at a time (1000 by default, which is the most). */
+  batch?: number;
+}
+
+export interface RecordOptions extends CommonOptions {
+  /** The relations to include, separated by commas. */
+  expand?: string;
+}
+
+export interface RecordListOptions extends ListOptions, RecordOptions {}
+export interface RecordFullListOptions extends FullListOptions, RecordOptions {}
+
+export interface RecordSubscribeOptions extends SendOptions {
+  fields?: string;
+  filter?: string;
+  expand?: string;
+}
+
+export interface AuthOptions extends RecordOptions {
+  /**
+   * Superusers only: keeps the session alive by renewing the token when it has fewer than this
+   * many seconds left, and by signing in again when it has run out.
+   */
+  autoRefreshThreshold?: number;
+}
+
+export interface FileOptions extends CommonOptions {
+  /** The size of a thumbnail, such as `100x100`. */
+  thumb?: string;
+  /** Asks the browser to save the file rather than show it. */
+  download?: boolean;
+  /** A file token, for protected files. */
+  token?: string;
+}
+
+export interface LogStatsOptions extends CommonOptions {
+  filter?: string;
+}
+
+export interface ListResult<T> {
+  page: number;
+  perPage: number;
+  totalItems: number;
+  totalPages: number;
+  items: T[];
+}
+
+export interface BaseModel {
+  [key: string]: any;
+  id: string;
+}
+
+export interface RecordModel extends BaseModel {
+  collectionId: string;
+  collectionName: string;
+  expand?: AnyObject;
+}
+
+export interface CollectionField extends AnyObject {
+  id: string;
+  name: string;
+  type: string;
+  system: boolean;
+  hidden: boolean;
+}
+
+export interface CollectionModel extends BaseModel {
+  name: string;
+  type: "base" | "auth" | "view" | (string & {});
+  fields: CollectionField[];
+  indexes: string[];
+  system: boolean;
+  listRule?: string | null;
+  viewRule?: string | null;
+  createRule?: string | null;
+  updateRule?: string | null;
+  deleteRule?: string | null;
+}
+
+export interface LogModel extends BaseModel {
+  level: number;
+  message: string;
+  created: string;
+  data: AnyObject;
+}
+
+export interface RecordAuthResponse<T = RecordModel> {
+  token: string;
+  record: T;
+  /** What the OAuth2 provider said, after an OAuth2 sign-in. */
+  meta?: AnyObject;
+}
+
+export interface AuthProviderInfo {
+  name: string;
+  displayName: string;
+  state: string;
+  authURL: string;
+  codeVerifier: string;
+  codeChallenge: string;
+  codeChallengeMethod: string;
+}
+
+export interface AuthMethodsList {
+  mfa: { enabled: boolean; duration: number };
+  otp: { enabled: boolean; duration: number };
+  password: { enabled: boolean; identityFields: string[] };
+  oauth2: { enabled: boolean; providers: AuthProviderInfo[] };
+}
+
+export interface RecordSubscription<T = RecordModel> {
+  /** `create`, `update` or `delete`. */
+  action: string;
+  record: T;
+}
+
+export interface OAuth2AuthConfig extends SendOptions {
+  /** The provider's name, such as `google`. */
+  provider: string;
+  /** Scopes to ask for in place of the provider's usual ones. */
+  scopes?: string[];
+  /** Fields of the record, if this sign-in creates one. */
+  createData?: AnyObject;
+  /** Opens the provider's page. By default it opens in a popup. */
+  urlCallback?: (url: string) => void | Promise<void>;
+}
+
+export interface OTPResponse {
+  otpId: string;
+}
+
+export type UnsubscribeFunc = () => Promise<void>;
+export type BodyParams = AnyObject | FormData;
