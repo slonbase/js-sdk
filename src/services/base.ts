@@ -64,13 +64,15 @@ export abstract class CrudService<M, Create = AnyObject, Update = AnyObject> ext
         // (pages could repeat and miss some of those at the same distance)
         if (sort.includes("@nearest")) options = { ...options, query: { ...options.query, sort: `${sort},id` } };
         result = await ask();
-        if (sort.includes("@random") && !isLast(result, batch) && (await ask({ query: { ...options.query, page: 2 } })).items.length) {
-          throw new TypeError(
-            "`@random` shuffles each page anew, so that pages repeat and miss records. Use getFullList() with `@random` first, or a larger `batch`.",
-          );
-        }
       }
       if (!Array.isArray(result?.items)) throw this.unread();
+      // (without a cursor: refused just now, or unknown to the server)
+      const isShuffled = page === 1 && result.cursor == null && sortOf(options).includes("@random");
+      if (isShuffled && !isLast(result, batch) && (await ask({ query: { ...options.query, page: 2 } })).items.length) {
+        throw new TypeError(
+          "`@random` shuffles each page anew, so that pages repeat and miss records. Use getFullList() with `@random` first, or a larger `batch`.",
+        );
+      }
       yield result.items;
       // (there is none from an older server, or PocketBase)
       const next = cursor === undefined ? undefined : (result.cursor ?? undefined);

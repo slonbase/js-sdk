@@ -1,5 +1,5 @@
 import { SlonbaseError } from "../errors.js";
-import { loudly, normalizeOptions } from "../internal.js";
+import { checkAddress, loudly, normalizeOptions } from "../internal.js";
 import { getTokenPayload } from "../token.js";
 import type { Slonbase } from "../client.js";
 import type { SendOptions, UnsubscribeFunc } from "../types.js";
@@ -167,7 +167,12 @@ export class RealtimeService extends BaseService {
 
   /** The topics to tell the server. */
   private topics(): string[] {
-    return [...this.listeners.keys()].filter((key) => key !== CONNECT && !this.held.has(key)).sort();
+    // (what was added since waits for its own turn: the server may refuse it, and all that is with it)
+    const later = new Set(this.waiters.map((waiter) => waiter.added?.listener));
+    return [...this.listeners]
+      .filter(([key, set]) => key !== CONNECT && !this.held.has(key) && [...set].some((listener) => !later.has(listener)))
+      .map(([key]) => key)
+      .sort();
   }
 
   // --- keeping the server up to date -----------------------------------------------------------
@@ -212,12 +217,14 @@ export class RealtimeService extends BaseService {
       await this.apply(waiters.some((waiter) => waiter.connects));
       for (const waiter of waiters) waiter.resolve();
     } catch (error) {
-      const isRefused = (error as { status?: number } | null)?.status === 400;
-      if (isRefused && waiters.filter((waiter) => waiter.added).length > 1) return false;
+      const status = (error as { status?: number } | null)?.status ?? 0;
+      if (status === 400 && waiters.length > 1 && waiters.some((waiter) => waiter.added)) return false;
       // (before anything else is sent, or it would be refused too)
       for (const { added } of waiters) if (added) this.remove(added.key, added.listener);
       // (a new subscription that failed must not end the retries for the others)
-      if (this.lost && !this.stream) this.retryLater();
+      // (and a server that couldn't be told of a new token, or of a topic less, is told again)
+      const mayPass = status === 0 || status === 429 || status >= 500;
+      if (this.stream ? mayPass : this.lost) this.retryLater();
       for (const waiter of waiters) {
         if (waiter.connects) waiter.reject(error);
         else waiter.resolve();
@@ -453,6 +460,7 @@ function openStream(
 
     const EventSource = options.EventSource ?? (canStream() ? undefined : globalEventSource());
     try {
+      checkAddress(url);
       source = EventSource ? fromEventSource(EventSource, url, event, end) : fromFetch(options.fetch ?? fetch, url, event, end);
     } catch (error) {
       end(error);

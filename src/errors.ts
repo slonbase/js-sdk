@@ -36,7 +36,7 @@ export class SlonbaseError extends Error {
     // (errors end up in logs: no password of the address, and no file token)
     super(hidden(describe(init, response)));
     this.name = "SlonbaseError";
-    this.url = hidden((init.url ?? "").replace(/^(https?:\/\/)[^/?#]*@/i, "$1"));
+    this.url = hidden(withoutCredentials(init.url ?? ""));
     this.status = init.status ?? 0;
     this.response = response;
     this.isAbort = init.isAbort ?? false;
@@ -78,6 +78,26 @@ export class SlonbaseError extends Error {
       isAbort: this.isAbort,
     };
   }
+}
+
+/** @internal The name and password at the start of an address that was read. */
+export const CREDENTIALS = /^(https?:\/\/)[^/?#]*@/i;
+
+/** @internal An address as `fetch` reads it (it takes `\` for `/`, and skips spaces), or `null` when it can't. */
+export function readAddress(url: string): string | null {
+  try {
+    // (a base for those that are relative)
+    return new URL(url, "http://localhost").href;
+  } catch {
+    return null;
+  }
+}
+
+function withoutCredentials(url: string): string {
+  const address = readAddress(url);
+  // (one that can't be read may have a password anywhere)
+  if (address === null) return "";
+  return CREDENTIALS.test(address) ? address.replace(CREDENTIALS, "$1") : url;
 }
 
 /** A text without the file tokens of the addresses in it. */

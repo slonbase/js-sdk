@@ -544,13 +544,13 @@ export class RecordService<M = RecordModel, Create = AnyObject, Update = AnyObje
     const owner = idOf(client.authStore.token);
     let renewing: Promise<unknown> | null = null;
     const keepAlive = async () => {
-      if (renewing) return void (await renewing);
       const { token } = client.authStore;
       if (idOf(token) !== owner) {
         // someone else signed in, or this one signed out
         if (client._keepAlive === keepAlive) client._keepAlive = null;
         return;
       }
+      if (renewing) return void (await renewing);
       if (!isTokenExpired(token, threshold)) return;
       const headers = { Authorization: token };
       const renew = isTokenExpired(token)

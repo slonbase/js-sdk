@@ -29,7 +29,7 @@ Fixed, in realtime:
 - After an answer that was lost, `subscribe()` could resolve without the server knowing the topic.
 - An `onDisconnect` that throws no longer ends reconnecting. What it or `onReconnect` throws is an
   uncaught error, as in a listener.
-- A renewed token is told to the server, so no event is lost when the first one runs out.
+- A renewed token is told to the server, again if need be, so no event is lost when the first one runs out.
 - Connections that end soon after they began are reopened more and more slowly.
 - Each listener gets an event of its own, and none after it was stopped. Large events are read faster.
 
@@ -42,6 +42,8 @@ Fixed, in signing in:
   `confirmEmailChange()` does: its tokens have ended.
 - `fields` works with every way to sign in.
 - Two clients of one server on a page share their sign-in.
+- After a superuser signs out, the next sign-in no longer waits for, or fails with, the renewal of the
+  superuser's session.
 - `authStore.record` follows changes also when `fields` leaves out the id, or the collection's name was
   given in another case.
 
@@ -51,6 +53,7 @@ Fixed, elsewhere:
   method. It looked like an empty record. `send()` still takes any answer.
 - `getFullList({ sort: "@random" })` gives every record once: over several pages it repeated some and
   missed others. `iterate({ sort: "@random" })` throws when there is more than one page.
+- A listener of the sign-in that throws no longer hides a `401`: it is in `error.originalError`.
 - `getFullList(undefined, options)` ignored its options, the filter too.
 - `timeout` counts the waits between tries too, and takes `Infinity`.
 - `URLSearchParams` and `Blob` bodies keep their own `Content-Type`. A header that is `undefined` is left

@@ -70,9 +70,11 @@ export class LocalAuthStore extends BaseAuthStore {
     if (!this.storage) return;
     const { baseToken, baseRecord } = this;
     for (const store of onThisPage) {
+      // (a listener of the one before may have signed out, or in, and told them all)
+      if (this.baseToken !== baseToken || this.baseRecord !== baseRecord) return;
       if (store === this || store.storage !== this.storage || store.storageKey !== this.storageKey) continue;
       // (not read from the storage, which may be full or blocked)
-      const changed = store.baseToken !== baseToken;
+      const changed = store.baseToken !== baseToken || JSON.stringify(store.baseRecord) !== JSON.stringify(baseRecord);
       store.baseToken = baseToken;
       store.baseRecord = baseRecord;
       // (what its listeners throw is not the error of who signs in here)

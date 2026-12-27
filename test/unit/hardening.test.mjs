@@ -88,6 +88,16 @@ test("a time limit counts the waits between tries too", async () => {
   for (const timeout of [Infinity, 2 ** 31]) assert.deepEqual(await slow.health.check({ timeout }), { ok: 1 });
 });
 
+test("random pages of a server without cursors", async () => {
+  const { sb } = mocked(({ url }) => {
+    const page = Number(new URL(url).searchParams.get("page"));
+    return { items: page < 3 ? [{ id: `${page}` }] : [], page, perPage: 1 };
+  });
+  const posts = sb.collection("posts");
+  await assert.rejects(async () => { for await (const _ of posts.iterate({ batch: 1, sort: "@random" })); }, /@random/);
+  assert.equal((await posts.getFullList({ batch: 1, sort: "@random" })).length, 2);
+});
+
 test("errors don't show secrets", async () => {
   const { sb } = mocked(undefined, { fetch });
   sb.authStore.save(`${SECRET}\nX: 1`);
@@ -102,7 +112,15 @@ test("errors don't show secrets", async () => {
   const relative = await failure(sb.files.download({ id: "r", collectionId: "c" }, "a.txt", { token: SECRET }));
   assert.match(relative.message, /token=\*\*\*$/);
   assert.ok(!JSON.stringify(relative).includes(SECRET));
-  for (const error of [bad, address, file]) {
+  // whatever the password looks like, in a request and in realtime
+  const others = [];
+  for (const base of [`http://ann:${SECRET}@127.0.0.1:1`, `http://ann:x/${SECRET}@a.test`,
+    `http://ann:x#${SECRET}@a.test`, ` http://ann:${SECRET}@a.test`, `http:\\\\ann:${SECRET}@a.test`, `//ann:${SECRET}@a.test`]) {
+    sb.baseURL = base;
+    others.push(await failure(sb.health.check()), await failure(sb.realtime.subscribe("a", () => {})));
+  }
+  assert.ok(others.every((error) => error.status === 0 && /The server's address/.test(error.message)));
+  for (const error of [bad, address, file, ...others]) {
     const shown = [error.message, error.stack, error.url, JSON.stringify(error), String(error.originalError)].join();
     assert.ok(!shown.includes(SECRET), shown);
   }
@@ -115,8 +133,11 @@ test("beforeSend with a token or options of its own", async () => {
   await failure(sb.health.check());
   assert.equal(sb.authStore.token, "own", "the 401 was for the other one");
   sb.beforeSend = () => {};
-  await failure(sb.health.check());
+  sb.authStore.onChange(() => { throw new Error("a bug"); });
+  const expired = await failure(sb.health.check());
   assert.equal(sb.authStore.token, "");
+  assert.equal(expired.status, 401, "whatever a listener throws");
+  assert.equal(expired.originalError.message, "a bug");
 
   const hung = mocked(({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
   hung.sb.beforeSend = (url) => ({ url, options: { method: "GET" } });

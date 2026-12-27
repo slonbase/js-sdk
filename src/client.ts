@@ -1,5 +1,6 @@
 import { SlonbaseError } from "./errors.js";
 import {
+  checkAddress,
   checkPath,
   formatDate,
   isFormData,
@@ -276,7 +277,7 @@ export class Slonbase<Schema extends object = {}> {
           throw new TypeError(`The header ${name} has a character that a header can't have.`);
         }
       }
-      if (/^https?:\/\/[^/?#]*@/i.test(url)) throw new TypeError("The server's address can't have a user name or password.");
+      checkAddress(url);
 
       const doFetch: typeof fetch = ownFetch ?? this._options.fetch ?? fetch;
       const until = timeout > 0 ? Date.now() + timeout : Infinity;
@@ -301,14 +302,20 @@ export class Slonbase<Schema extends object = {}> {
 
       const { response } = answer;
       let { data } = answer;
+      let originalError: unknown;
       if (response.status === 401 && this.autoClear && sendsToken && this.authStore.token === token) {
         // (`beforeSend` may have sent another one)
         const sent = headerList(init.headers).find(([name]) => name.toLowerCase() === "authorization");
-        if (sent?.[1] === token) this.authStore.clear();
+        try {
+          if (sent?.[1] === token) this.authStore.clear();
+        } catch (error) {
+          // (a listener's: the answer still counts)
+          originalError = error;
+        }
       }
       if (this.afterSend && !raw) data = await this.afterSend(response, data, request);
       if (response.status >= 400) {
-        throw new SlonbaseError({ url: response.url || url, status: response.status, response: data });
+        throw new SlonbaseError({ url: response.url || url, status: response.status, response: data, originalError });
       }
       if (answer.isBroken) {
         const originalError = new Error("The answer isn't one of slonbase's API. Is the address right?");

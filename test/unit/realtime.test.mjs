@@ -186,6 +186,50 @@ test("a subscription that is refused doesn't take others with it", async () => {
   await sb.realtime.unsubscribe();
 });
 
+test("a refused subscription that is added while another one is on its way", async () => {
+  const { sb, told, long } = refuseLong();
+  // while the first one connects
+  const first = sb.realtime.subscribe("a", () => {});
+  const refused = Promise.allSettled([long("b")]);
+  assert.equal(typeof (await first), "function");
+  // and while several are tried one by one
+  const several = [long("c"), sb.realtime.subscribe("d", () => {}), sb.realtime.subscribe("e", () => {})];
+  await until(() => told.length > 3);
+  several.push(long("f"), sb.realtime.subscribe("g", () => {}));
+  assert.deepEqual((await Promise.allSettled(several)).map((r) => r.status), ["rejected", "fulfilled", "fulfilled", "rejected", "fulfilled"]);
+  assert.equal((await refused)[0].status, "rejected");
+  assert.deepEqual(told.at(-1).subscriptions, ["a", "d", "e", "g"]);
+  await sb.realtime.unsubscribe();
+});
+
+test("a renewed token that can't be told at first", async () => {
+  const payload = { id: "u1", collectionId: "c1" };
+  const sentAs = [];
+  let sb;
+  const server = live({ post: (n) => (sentAs.push(sb.authStore.token), n === 2 || n === 3 ? json(503, {}) : {}) });
+  sb = server.sb;
+  sb.authStore.save(token({ ...payload, exp: inAnHour() }));
+  await sb.realtime.subscribe("a", () => {});
+  const renewed = token({ ...payload, exp: inAnHour() + 1 });
+  sb.authStore.save(renewed);
+  await until(() => sentAs.length === 4);
+  await pause(300);
+  assert.deepEqual(sentAs.slice(1), [renewed, renewed, renewed], "until it is, and no more after");
+  assert.equal(server.streams.length, 1);
+  await sb.realtime.unsubscribe();
+});
+
+test("a renewed token isn't lost with a subscription that is refused", async () => {
+  const payload = { id: "u1", collectionId: "c1" };
+  const { sb, told, long } = refuseLong();
+  sb.authStore.save(token({ ...payload, exp: inAnHour() }));
+  await sb.realtime.subscribe("a", () => {});
+  sb.authStore.save(token({ ...payload, exp: inAnHour() + 1 }));
+  await assert.rejects(long("b"));
+  assert.ok(told.slice(1).some(({ subscriptions }) => subscriptions.length === 1), "it was told by itself");
+  await sb.realtime.unsubscribe();
+});
+
 test("a subscription whose answer was lost is sent again", async () => {
   const { sb, told } = live({ post: (n) => (n === 3 ? json(502, {}) : {}) });
   await sb.realtime.subscribe("a", () => {});

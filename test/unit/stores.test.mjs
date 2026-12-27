@@ -186,6 +186,19 @@ test("two clients of a server on one page", () => {
   one.authStore.save("sb_new");
   assert.equal(two.authStore.token, "sb_new");
   assert.deepEqual(seen, [jwt(), "", "sb_new"]);
+  // only the record is another one
+  one.authStore.save("sb_new", user);
+  one.authStore.save("sb_new", { ...user });
+  assert.deepEqual(seen, [jwt(), "", "sb_new", "sb_new"]);
+});
+
+test("a listener that signs out while the clients of a page are told", () => {
+  const { localStorage } = browser();
+  const stores = [1, 2, 3].map(() => new Slonbase("https://app.test").authStore);
+  stores[1].onChange((token) => { if (token) stores[1].clear(); });
+  stores[0].save(jwt(), user);
+  assert.deepEqual(stores.map((store) => store.token), ["", "", ""]);
+  assert.equal(localStorage.length ?? 0, 0);
 });
 
 test("a listener of another client that throws", async () => {

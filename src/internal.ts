@@ -1,6 +1,6 @@
 // Helpers the services share. Nothing here is part of the public API.
 import type { Slonbase } from "./client.js";
-import { SlonbaseError } from "./errors.js";
+import { CREDENTIALS, readAddress, SlonbaseError } from "./errors.js";
 import type { AnyObject, SendOptions } from "./types.js";
 
 /** The options that belong to `fetch` or to the SDK; any other one is a query parameter. */
@@ -149,6 +149,16 @@ export async function sendStrictly(client: Pick<Slonbase<any>, "send">, path: st
   const error = typeof data === "object" && data !== null ? notJSON.get(data) : undefined;
   if (error) throw error;
   return data;
+}
+
+/**
+ * Refuses an address that `fetch` would refuse too, but with a message that shows it, and any
+ * password in it.
+ */
+export function checkAddress(url: string): void {
+  const address = readAddress(url);
+  if (address === null) throw new TypeError("The server's address isn't a valid one.");
+  if (CREDENTIALS.test(address)) throw new TypeError("The server's address can't have a user name or password.");
 }
 
 /**
