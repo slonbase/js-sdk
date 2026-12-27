@@ -158,7 +158,10 @@ export async function sendStrictly(client: Pick<Slonbase<any>, "send">, path: st
 export function checkAddress(url: string): void {
   const address = readAddress(url);
   if (address === null) throw new TypeError("The server's address isn't a valid one.");
-  if (CREDENTIALS.test(address)) throw new TypeError("The server's address can't have a user name or password.");
+  // (React Native's `URL` takes one with a password for a path)
+  if (CREDENTIALS.test(url) || CREDENTIALS.test(address)) {
+    throw new TypeError("The server's address can't have a user name or password.");
+  }
 }
 
 /**

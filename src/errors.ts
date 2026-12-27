@@ -80,8 +80,8 @@ export class SlonbaseError extends Error {
   }
 }
 
-/** @internal The name and password at the start of an address that was read. */
-export const CREDENTIALS = /^(https?:\/\/)[^/?#]*@/i;
+/** @internal The name and password at the start of an address. */
+export const CREDENTIALS = /^((?:[a-z][a-z\d+.-]*:)?\/\/)[^/?#]*@/i;
 
 /** @internal An address as `fetch` reads it (it takes `\` for `/`, and skips spaces), or `null` when it can't. */
 export function readAddress(url: string): string | null {
@@ -94,6 +94,8 @@ export function readAddress(url: string): string | null {
 }
 
 function withoutCredentials(url: string): string {
+  // (as it was given first: React Native's `URL` takes an address with a password for a path)
+  if (CREDENTIALS.test(url)) return url.replace(CREDENTIALS, "$1");
   const address = readAddress(url);
   // (one that can't be read may have a password anywhere)
   if (address === null) return "";
@@ -102,7 +104,8 @@ function withoutCredentials(url: string): string {
 
 /** A text without the file tokens of the addresses in it. */
 function hidden(text: string): string {
-  return text.replace(/([?&]token=)[^&#\s'"]+/g, "$1***");
+  // (the address may also be within another one, and encoded for it once or more)
+  return text.replace(/((?:[?&]|%(?:25)*(?:3f|26))token(?:=|%(?:25)*3d))(?:(?!%(?:25)*(?:26|23))[^&#\s'"])+/gi, "$1***");
 }
 
 function describe(init: SlonbaseErrorInit, response: AnyObject): string {

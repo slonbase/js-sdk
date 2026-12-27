@@ -178,6 +178,8 @@ test("a subscription that is refused doesn't take others with it", async () => {
   const { sb, told, long } = refuseLong();
   const together = await Promise.allSettled([long("a"), sb.realtime.subscribe("a", () => {}), sb.realtime.subscribe("b", () => {})]);
   assert.deepEqual(together.map((r) => r.status), ["rejected", "fulfilled", "fulfilled"]);
+  const twice = await Promise.allSettled([long("x"), sb.realtime.subscribe("a", () => {}), long("x"), sb.realtime.subscribe("b", () => {})]);
+  assert.deepEqual(twice.map((r) => r.status), ["rejected", "fulfilled", "rejected", "fulfilled"]);
   const bad = assert.rejects(long("c"));
   await pause(5);
   await sb.realtime.subscribe("d", () => {});

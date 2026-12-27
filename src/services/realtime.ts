@@ -70,8 +70,8 @@ export class RealtimeService extends BaseService {
   private stream: Stream | null = null;
   private waiters: Waiter[] = [];
   private syncing = false;
-  /** Topics that wait for their turn, after the server refused several at once. */
-  private held = new Set<string>();
+  /** Listeners that wait for their turn, after the server refused several at once. */
+  private held = new Set<Listener>();
   private retries = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** Whether a connection was lost and is not back yet. */
@@ -168,9 +168,9 @@ export class RealtimeService extends BaseService {
   /** The topics to tell the server. */
   private topics(): string[] {
     // (what was added since waits for its own turn: the server may refuse it, and all that is with it)
-    const later = new Set(this.waiters.map((waiter) => waiter.added?.listener));
+    const later = new Set([...this.held, ...this.waiters.map((waiter) => waiter.added?.listener)]);
     return [...this.listeners]
-      .filter(([key, set]) => key !== CONNECT && !this.held.has(key) && [...set].some((listener) => !later.has(listener)))
+      .filter(([key, set]) => key !== CONNECT && [...set].some((listener) => !later.has(listener)))
       .map(([key]) => key)
       .sort();
   }
@@ -196,14 +196,9 @@ export class RealtimeService extends BaseService {
       if (await this.settle(waiters)) continue;
       // (one that the server refuses must not take the others with it)
       // (a topic that also has older listeners stays on the server's list meanwhile)
-      const added = new Set(waiters.map((waiter) => waiter.added?.listener));
-      this.held = new Set(
-        waiters.flatMap(({ added: own }) =>
-          own && [...(this.listeners.get(own.key) ?? [])].every((listener) => added.has(listener)) ? own.key : [],
-        ),
-      );
+      this.held = new Set(waiters.flatMap(({ added }) => added?.listener ?? []));
       for (const waiter of waiters) {
-        if (waiter.added) this.held.delete(waiter.added.key);
+        if (waiter.added) this.held.delete(waiter.added.listener);
         await this.settle([waiter]);
       }
       this.held.clear();

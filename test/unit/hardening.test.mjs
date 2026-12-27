@@ -126,6 +126,32 @@ test("errors don't show secrets", async () => {
   }
 });
 
+test("errors don't show secrets in the address of another page, or in React Native", async () => {
+  const { sb } = mocked(({ url }) => {
+    let address = `${url}&thumb=1x1`;
+    for (let i = 0; i < 2; i++) address = encodeURIComponent(address);
+    const response = json(403, {});
+    Object.defineProperty(response, "url", { value: `https://login.test/?rd=${address}&by=proxy` });
+    return response;
+  });
+  const { url } = await failure(sb.files.download({ id: "r", collectionId: "c" }, "a.txt", { token: SECRET }));
+  assert.ok(!url.includes(SECRET), url);
+  assert.match(url, /^https:\/\/login\.test\/\?rd=.*1x1&by=proxy$/, "only the token is hidden");
+
+  const standard = globalThis.URL;
+  // (its own `URL` takes what it doesn't know for a path)
+  globalThis.URL = class { constructor(url, base) { this.href = /^https?:\/\/[\w.:-]+(\/|$)/.test(url) ? url : `${base}/${url}`; } };
+  try {
+    sb.baseURL = `https://ann:${SECRET}@app.test`;
+    for (const error of [await failure(sb.health.check()), await failure(sb.realtime.subscribe("a", () => {}))]) {
+      assert.match(error.message, /user name or password/);
+      assert.match(error.url, /^https:\/\/app\.test\/api\//);
+    }
+  } finally {
+    globalThis.URL = standard;
+  }
+});
+
 test("beforeSend with a token or options of its own", async () => {
   const { sb } = mocked(() => json(401, {}));
   sb.authStore.save("own");
