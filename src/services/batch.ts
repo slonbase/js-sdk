@@ -41,7 +41,7 @@ export class BatchService<Schema extends object = {}> extends BaseService {
       });
       body = form;
     }
-    return this.client.send("/api/batch", { method: "POST", body, ...options });
+    return this.api("/api/batch", { method: "POST", body, ...options });
   }
 }
 
@@ -84,7 +84,7 @@ function formToObject(body: BodyParams): AnyObject {
   body.forEach((value, key) => {
     if (key === "@jsonPayload" && typeof value === "string") {
       Object.assign(object, JSON.parse(value));
-    } else if (!(key in object)) {
+    } else if (!Object.hasOwn(object, key)) {
       object[key] = value;
     } else {
       object[key] = (Array.isArray(object[key]) ? object[key] : [object[key]]).concat(value);

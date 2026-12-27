@@ -415,7 +415,7 @@ test("lists by cursor", async () => {
   const random = mocked(({ url }, n) =>
     url.includes("cursor") ? json(400, { message: "A cursor can't page a random order." }) : { perPage: 2, items: n === 2 ? [1, 2] : [3] },
   );
-  assert.deepEqual(await random.sb.collection("posts").getFullList({ sort: "@random" }), [1, 2, 3]);
+  assert.deepEqual(await random.sb.collection("posts").getFullList({ sort: "-rowid" }), [1, 2, 3]);
   assert.equal(random.requests.length, 3);
   // and collections have none
   const { sb: other, requests } = mocked(() => ({ perPage: 2, items: [] }));

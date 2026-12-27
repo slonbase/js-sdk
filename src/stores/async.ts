@@ -26,15 +26,16 @@ export class AsyncAuthStore extends BaseAuthStore {
 
   override save(token: string, record: AuthRecord = null): void {
     this.changed = true;
-    super.save(token, record);
     const serialized = JSON.stringify({ token, record });
+    // (first: a listener may throw)
     this.enqueue(() => this.config.save(serialized));
+    super.save(token, record);
   }
 
   override clear(): void {
     this.changed = true;
-    super.clear();
     this.enqueue(() => (this.config.clear ? this.config.clear() : this.config.save("")));
+    super.clear();
   }
 
   private async load(initial: AsyncAuthStoreConfig["initial"]): Promise<void> {

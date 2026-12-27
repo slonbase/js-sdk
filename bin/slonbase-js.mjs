@@ -27,6 +27,7 @@ async function main() {
   const url = values.url ?? SLONBASE_URL;
   if (!url) throw new UsageError("Give the server's address with --url.");
   if (!/^https?:\/\//i.test(url)) throw new UsageError("The address must start with https:// or http://.");
+  if (/^https?:\/\/[^/?#]*@/i.test(url)) throw new UsageError("The address can't have a user name or password in it.");
   if (!key && !(email && password)) {
     throw new UsageError("Set SLONBASE_API_KEY, or SLONBASE_EMAIL and SLONBASE_PASSWORD.");
   }

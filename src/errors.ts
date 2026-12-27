@@ -35,7 +35,8 @@ export class SlonbaseError extends Error {
     const response = init.response ?? {};
     super(describe(init, response));
     this.name = "SlonbaseError";
-    this.url = init.url ?? "";
+    // (errors end up in logs: no password of the address, and no file token)
+    this.url = (init.url ?? "").replace(/^(https?:\/\/)[^/?#]*@/i, "$1").replace(/([?&]token=)[^&#]+/g, "$1***");
     this.status = init.status ?? 0;
     this.response = response;
     this.isAbort = init.isAbort ?? false;

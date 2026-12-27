@@ -103,3 +103,16 @@ test("the command says what is missing", () => {
   assert.match(stderr, /127\.0\.0\.1:1/);
   assert.doesNotMatch(stderr, /sb_secret/);
 });
+
+test("views, help texts, and names that come twice", () => {
+  const place = [field("geoPoint", "place", { required: true }), field("vector", "v", { required: true })];
+  const status = field("select", "status", { required: true, values: ["a"], maxSelect: 1 });
+  const view = generateTypes([collection("shops", "view", [...place, status])]);
+  assert.match(view, /place: GeoPoint \| null;\n {2}v: number\[\] \| null;\n {2}status: "a" \| "";/);
+  assert.match(generateTypes([collection("shops", "base", place)]), /place: GeoPoint;\n {2}v: number\[\];/);
+  assert.doesNotMatch(generateTypes([collection("a", "base", [field("text", "b", { help: "see: RecordModel" })])]), /import/);
+  const author = field("relation", "author", { collectionId: "pbc_people", maxSelect: 1 });
+  const twice = field("relation", "posts_via_author", { collectionId: "pbc_posts", maxSelect: 1 });
+  const types = generateTypes([collection("posts", "base", [author]), collection("people", "base", [twice])]);
+  assert.equal(types.match(/posts_via_author\?: Posts/g).length, 1);
+});

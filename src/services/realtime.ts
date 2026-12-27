@@ -1,6 +1,7 @@
 import { SlonbaseError } from "../errors.js";
-import { normalizeOptions } from "../internal.js";
+import { loudly, normalizeOptions } from "../internal.js";
 import { getTokenPayload } from "../token.js";
+import type { Slonbase } from "../client.js";
 import type { SendOptions, UnsubscribeFunc } from "../types.js";
 import { BaseService } from "./base.js";
 
@@ -18,6 +19,10 @@ interface Stream {
   clientId: string;
   /** The topics the server was last told, or `null` before the first time. */
   sent: string | null;
+  /** The token they were sent with, or `null` when it isn't known what the server took. */
+  sentAs: string | null;
+  /** When the server first knew the topics. */
+  since: number;
   close(): void;
   /** Asks for the events of a topic. */
   listenTo(topic: string): void;
@@ -28,6 +33,8 @@ interface Waiter {
   connects: boolean;
   resolve(): void;
   reject(error: unknown): void;
+  /** What was added for it. */
+  added?: { key: string; listener: Listener };
 }
 
 /** The first event of a stream; apps may listen to it as to a topic. */
@@ -36,6 +43,12 @@ const CONNECT = "PB_CONNECT";
 const CONNECT_TIMEOUT_MS = 15_000;
 /** The server writes something at least every 30 seconds: silence for longer is a dead line. */
 const SILENCE_TIMEOUT_MS = 90_000;
+/** How long to wait for the answer to a subscription, unless the client has a `timeout`. */
+const SUBSCRIBE_TIMEOUT_MS = 15_000;
+/** A connection that lasted this long is a good one: the next loss starts with a short wait again. */
+const STABLE_MS = 10_000;
+/** The most an event may hold (the server keeps up to 32 MiB for a client). */
+const MAX_EVENT_LENGTH = 64 * 1024 * 1024;
 const FIRST_RETRY_MS = 250;
 const MAX_RETRY_MS = 10_000;
 
@@ -57,6 +70,8 @@ export class RealtimeService extends BaseService {
   private stream: Stream | null = null;
   private waiters: Waiter[] = [];
   private syncing = false;
+  /** Topics that wait for their turn, after the server refused several at once. */
+  private held = new Set<string>();
   private retries = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** Whether a connection was lost and is not back yet. */
@@ -64,6 +79,16 @@ export class RealtimeService extends BaseService {
   /** Whom the subscriptions were made as, and how to stop watching the sign-in. */
   private identity = "";
   private unwatchAuth: (() => void) | undefined;
+  /** Cancels the subscription request that is running. */
+  private posting: AbortController | undefined;
+
+  constructor(
+    client: Slonbase<any>,
+    /** @internal Whether a change of who is signed in makes a new connection. */
+    private followsSignIn = true,
+  ) {
+    super(client);
+  }
 
   /** The id the server knows this connection by, or an empty text. */
   get clientId(): string {
@@ -86,9 +111,8 @@ export class RealtimeService extends BaseService {
     wrapped.set(listener, callback);
     this.add(key, listener);
     try {
-      await this.sync(true);
+      await this.sync(true, { key, listener });
     } catch (error) {
-      this.remove(key, listener);
       if (this.listeners.size === 0) this.disconnect();
       throw error;
     }
@@ -143,7 +167,7 @@ export class RealtimeService extends BaseService {
 
   /** The topics to tell the server. */
   private topics(): string[] {
-    return [...this.listeners.keys()].filter((key) => key !== CONNECT).sort();
+    return [...this.listeners.keys()].filter((key) => key !== CONNECT && !this.held.has(key)).sort();
   }
 
   // --- keeping the server up to date -----------------------------------------------------------
@@ -152,9 +176,9 @@ export class RealtimeService extends BaseService {
    * Brings the connection in line with the listeners. Calls made together share one request, and
    * requests go one after another, so the server's last word is always ours.
    */
-  private sync(connects: boolean): Promise<void> {
+  private sync(connects: boolean, added?: Waiter["added"]): Promise<void> {
     return new Promise((resolve, reject) => {
-      this.waiters.push({ connects, resolve, reject });
+      this.waiters.push({ connects, resolve, reject, added });
       if (this.syncing) return;
       this.syncing = true;
       queueMicrotask(() => void this.runSync());
@@ -164,19 +188,42 @@ export class RealtimeService extends BaseService {
   private async runSync(): Promise<void> {
     while (this.waiters.length > 0) {
       const waiters = this.waiters.splice(0);
-      try {
-        await this.apply(waiters.some((waiter) => waiter.connects));
-        for (const waiter of waiters) waiter.resolve();
-      } catch (error) {
-        // (a new subscription that failed must not end the retries for the others)
-        if (this.lost && !this.stream) this.retryLater();
-        for (const waiter of waiters) {
-          if (waiter.connects) waiter.reject(error);
-          else waiter.resolve();
-        }
+      if (await this.settle(waiters)) continue;
+      // (one that the server refuses must not take the others with it)
+      // (a topic that also has older listeners stays on the server's list meanwhile)
+      const added = new Set(waiters.map((waiter) => waiter.added?.listener));
+      this.held = new Set(
+        waiters.flatMap(({ added: own }) =>
+          own && [...(this.listeners.get(own.key) ?? [])].every((listener) => added.has(listener)) ? own.key : [],
+        ),
+      );
+      for (const waiter of waiters) {
+        if (waiter.added) this.held.delete(waiter.added.key);
+        await this.settle([waiter]);
       }
+      this.held.clear();
     }
     this.syncing = false;
+  }
+
+  /** Answers the waiters, or returns false when they are to be tried one by one. */
+  private async settle(waiters: Waiter[]): Promise<boolean> {
+    try {
+      await this.apply(waiters.some((waiter) => waiter.connects));
+      for (const waiter of waiters) waiter.resolve();
+    } catch (error) {
+      const isRefused = (error as { status?: number } | null)?.status === 400;
+      if (isRefused && waiters.filter((waiter) => waiter.added).length > 1) return false;
+      // (before anything else is sent, or it would be refused too)
+      for (const { added } of waiters) if (added) this.remove(added.key, added.listener);
+      // (a new subscription that failed must not end the retries for the others)
+      if (this.lost && !this.stream) this.retryLater();
+      for (const waiter of waiters) {
+        if (waiter.connects) waiter.reject(error);
+        else waiter.resolve();
+      }
+    }
+    return true;
   }
 
   private async apply(connects: boolean): Promise<void> {
@@ -186,31 +233,41 @@ export class RealtimeService extends BaseService {
       const stream = this.stream ?? (await this.connect());
       const topics = this.topics();
       const wanted = JSON.stringify(topics);
-      if (stream.sent === wanted) return;
+      const token = this.client.authStore.token;
+      if (stream.sent === wanted && stream.sentAs === token) return;
       topics.forEach(stream.listenTo);
+      const posting = (this.posting = new AbortController());
       try {
-        await this.client.send("/api/realtime", {
+        await this.api("/api/realtime", {
           method: "POST",
           body: { clientId: stream.clientId, subscriptions: topics },
           requestKey: null,
+          signal: posting.signal,
+          timeout: this.client._options.timeout || SUBSCRIBE_TIMEOUT_MS,
         });
       } catch (error) {
+        // (it may have been applied all the same)
+        stream.sentAs = null;
         // the stream ended meanwhile, and the server forgot its id: once more on a new one
         if (this.stream !== stream && attempt === 0 && connects) continue;
+        if (this.stream !== stream) throw lostWhileSubscribing();
         if (stream.sent === null) this.drop(stream);
         throw error;
       }
       stream.sent = wanted;
-      if (this.stream === stream) return this.settled();
+      stream.sentAs = token;
+      if (this.stream === stream) return this.connected(stream);
+      // (a server that ends every stream at once is left alone for a while)
+      if (attempt > 1) throw lostWhileSubscribing();
     }
   }
 
   /** The connection is up and subscribed. */
-  private settled(): void {
-    this.retries = 0;
+  private connected(stream: Stream): void {
+    stream.since ||= Date.now();
     if (!this.lost) return;
     this.lost = false;
-    this.onReconnect?.();
+    loudly(() => this.onReconnect?.());
   }
 
   // --- the connection --------------------------------------------------------------------------
@@ -225,7 +282,7 @@ export class RealtimeService extends BaseService {
       if (stream) this.connectionLost(stream);
     };
     const opened = await openStream(this.client._options, url, (event, data) => this.dispatch(event, data), ended);
-    stream = { ...opened, sent: null };
+    stream = { ...opened, sent: null, sentAs: null, since: 0 };
     this.stream = stream;
     return stream;
   }
@@ -233,21 +290,17 @@ export class RealtimeService extends BaseService {
   private dispatch(event: string, data: string): void {
     const set = this.listeners.get(event);
     if (!set) return;
-    let value: unknown = {};
-    try {
-      value = JSON.parse(data);
-    } catch {
-      // not JSON: only that there was an event
-    }
     for (const listener of [...set]) {
+      // (another one may have stopped it just now)
+      if (this.listeners.get(event) !== set || !set.has(listener)) continue;
+      // (parsed for each, since a listener may change what it gets)
+      let value: unknown = {};
       try {
-        listener(value);
-      } catch (error) {
-        // one listener's failure is not the others', nor the connection's
-        queueMicrotask(() => {
-          throw error;
-        });
+        value = JSON.parse(data);
+      } catch {
+        // not JSON: only that there was an event
       }
+      loudly(() => listener(value));
     }
   }
 
@@ -255,8 +308,10 @@ export class RealtimeService extends BaseService {
     if (this.stream !== stream) return;
     this.stream = null;
     this.lost = true;
-    this.onDisconnect?.([...this.listeners.keys()]);
+    this.posting?.abort();
+    if (stream.since && Date.now() - stream.since >= STABLE_MS) this.retries = 0;
     this.retryLater();
+    loudly(() => this.onDisconnect?.([...this.listeners.keys()]));
   }
 
   private retryLater(): void {
@@ -291,22 +346,34 @@ export class RealtimeService extends BaseService {
     this.stream = null;
     if (!stream) return;
     stream.close();
-    if (stream.sent !== null) this.onDisconnect?.([]);
+    if (stream.sent !== null) loudly(() => this.onDisconnect?.([]));
   }
 
-  /** What a subscriber may see follows the sign-in: when it changes, so does the connection. */
+  /**
+   * What a subscriber may see follows the sign-in: when it changes, so does the connection. A
+   * renewed token is told to the server, which ends the stream when the one it knows runs out.
+   */
   private watchAuth(): void {
     this.unwatchAuth?.();
+    if (!this.followsSignIn) return;
     this.identity = whoIs(this.client.authStore.token);
     this.unwatchAuth = this.client.authStore.onChange((token) => {
-      if (whoIs(token) === this.identity) return;
-      this.identity = whoIs(token);
       const stream = this.stream;
+      if (whoIs(token) === this.identity) {
+        if (stream && stream.sentAs !== null && stream.sentAs !== token) void this.sync(false);
+        return;
+      }
+      this.identity = whoIs(token);
       if (!stream) return;
       stream.close();
+      this.retries = 0;
       this.connectionLost(stream);
     });
   }
+}
+
+function lostWhileSubscribing(): SlonbaseError {
+  return new SlonbaseError({ originalError: new Error("The realtime connection was lost while subscribing.") });
 }
 
 /** The app's own function behind each listener. */
@@ -315,6 +382,8 @@ const wrapped = new WeakMap<Listener, Listener>();
 function topicKey(topic: string, options?: SendOptions): string {
   if (!options) return topic;
   const { query, headers } = normalizeOptions(options);
+  // (as in a request, where these mean "not given")
+  for (const name in query) if (query[name] === null || query[name] === undefined) delete query[name];
   const wanted: { query?: object; headers?: object } = {};
   if (Object.keys(query).length > 0) wanted.query = query;
   if (Object.keys(headers).length > 0) wanted.headers = headers;
@@ -335,7 +404,7 @@ interface Source {
   close(): void;
   listenTo(topic: string): void;
 }
-type Opened = Omit<Stream, "sent">;
+type Opened = Omit<Stream, "sent" | "sentAs" | "since">;
 
 /**
  * Opens a stream and waits for its first event. `onEnd` is called once if it ends later without
@@ -382,7 +451,11 @@ function openStream(
     };
 
     const EventSource = options.EventSource ?? (canStream() ? undefined : globalEventSource());
-    source = EventSource ? fromEventSource(EventSource, url, event, end) : fromFetch(options.fetch ?? fetch, url, event, end);
+    try {
+      source = EventSource ? fromEventSource(EventSource, url, event, end) : fromFetch(options.fetch ?? fetch, url, event, end);
+    } catch (error) {
+      end(error);
+    }
   });
 }
 
@@ -399,6 +472,8 @@ function fromFetch(doFetch: typeof fetch, url: string, onEvent: OnEvent, onEnd: 
   let silence: ReturnType<typeof setTimeout> | undefined;
   const heard = () => {
     clearTimeout(silence);
+    // (what was read already may come after `close()`)
+    if (controller.signal.aborted) return;
     silence = setTimeout(() => {
       onEnd(new Error("The realtime connection went silent."));
     }, SILENCE_TIMEOUT_MS);
@@ -440,21 +515,33 @@ function fromFetch(doFetch: typeof fetch, url: string, onEvent: OnEvent, onEnd: 
 
 /** Takes a stream's text piece by piece, and gives its events. */
 export function eventParser(onEvent: OnEvent): (text: string) => void {
-  let rest = "";
+  // (the pieces of a line that has no end yet: looking through it again with each piece would take
+  // seconds for an event of some megabytes)
+  let pieces: string[] = [];
+  let size = 0;
   let name = "";
   let data: string[] = [];
   return (text) => {
-    rest += text;
+    // (a `\r` at the very end may be half of a `\r\n`, and is kept for the next piece)
+    let rest = pieces.at(-1) === "\r" ? pieces.pop() + text : text;
     for (;;) {
       const at = rest.search(/\r|\n/);
-      // (a `\r` at the very end may be half of a `\r\n`)
-      if (at < 0 || (rest[at] === "\r" && at === rest.length - 1)) return;
-      const line = rest.slice(0, at);
+      if (at < 0 || (rest[at] === "\r" && at === rest.length - 1)) {
+        if (at < 0) pieces.push(rest);
+        else pieces.push(rest.slice(0, -1), "\r");
+        size += rest.length;
+        if (size > MAX_EVENT_LENGTH) throw new Error("The server sent an event that is too large.");
+        return;
+      }
+      const line = pieces.join("") + rest.slice(0, at);
+      pieces = [];
+      size += at;
       rest = rest.slice(at + (rest.startsWith("\r\n", at) ? 2 : 1));
       if (line === "") {
         if (data.length > 0) onEvent(name || "message", data.join("\n"));
         name = "";
         data = [];
+        size = 0;
         continue;
       }
       const colon = line.indexOf(":");

@@ -69,6 +69,7 @@ export interface PostsCreate {
   id?: string;
   title: string;
   slug?: string;
+  "slug:autogenerate"?: string;
   status: "draft" | "say \"hi\"";
   tags?: "a" | "b" | ("a" | "b")[];
   views?: number;
