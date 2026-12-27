@@ -260,6 +260,25 @@ test("a superuser's session is renewed when it is about to end", async () => {
   assert.equal(requests.length, 7);
 });
 
+test("a superuser's renewal that fails isn't the problem of who signs in next", async () => {
+  const soon = token({ id: "su", type: "auth", exp: Math.floor(Date.now() / 1000) + 5 });
+  let answer;
+  const { sb, requests } = mocked(({ url }) => {
+    if (url.endsWith("auth-refresh")) return new Promise((resolve) => (answer = resolve));
+    if (!url.includes("_superusers")) return { token: "user", record: { id: "u1" } };
+    return requests.length === 1 ? { token: soon, record: { id: "su" } } : json(400, { message: "Failed to authenticate superuser." });
+  });
+  await sb.collection("_superusers").authWithPassword("a", "b", { autoRefreshThreshold: 60 });
+  const own = assert.rejects(sb.send("/one"), /superuser/);
+  await new Promise((r) => setTimeout(r));
+  sb.authStore.clear();
+  const { record } = await sb.collection("users").authWithPassword("c", "d");
+  assert.equal(record.id, "u1");
+  answer(json(401, {}));
+  await own;
+  assert.equal(sb.authStore.token, "user");
+});
+
 test("with cancelling off, no built-in key cancels anything", async () => {
   const { sb } = mocked(({ signal }) => new Promise((resolve, reject) => {
     signal.addEventListener("abort", () => reject(signal.reason));
@@ -415,7 +434,7 @@ test("lists by cursor", async () => {
   const random = mocked(({ url }, n) =>
     url.includes("cursor") ? json(400, { message: "A cursor can't page a random order." }) : { perPage: 2, items: n === 2 ? [1, 2] : [3] },
   );
-  assert.deepEqual(await random.sb.collection("posts").getFullList({ sort: "@random" }), [1, 2, 3]);
+  assert.deepEqual(await random.sb.collection("posts").getFullList({ sort: "-rowid" }), [1, 2, 3]);
   assert.equal(random.requests.length, 3);
   // and collections have none
   const { sb: other, requests } = mocked(() => ({ perPage: 2, items: [] }));

@@ -3,6 +3,68 @@
 The versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version can
 change the API.
 
+## 0.4.1
+
+Security, upgrade soon:
+
+- `authRefresh()`, and the renewal of a superuser's session, no longer undo a sign-out, or another
+  sign-in, that happened while they ran.
+- `AsyncAuthStore` saves a sign-out also when a listener throws. The token stayed in the storage, and
+  the next start was signed in again.
+- `LocalAuthStore` with a full storage no longer goes back to who was signed in before at the next load.
+- An app that has a `pb_auth` cookie from PocketBase's SDK stays signed out after a sign-out. The empty
+  store now writes an empty cookie that lasts, in place of deleting `slonbase_auth`.
+- `filter()` throws a `TypeError` for a value that is `undefined`. It was written as `null`, so that a
+  parameter that was missing found every record with an empty field. Pass `null` to look for those.
+- In a worker with a relative address, a path that starts with a backslash or a tab can't lead to
+  another host.
+- Errors no longer show a token with a line break in it, a password in the server's address, or a file
+  token.
+
+Fixed, in realtime:
+
+- A subscription that the server refuses no longer makes others fail.
+- One that gets no answer stopped every later one, and reconnecting. It now has 15 seconds, or the
+  client's `timeout`.
+- After an answer that was lost, `subscribe()` could resolve without the server knowing the topic.
+- An `onDisconnect` that throws no longer ends reconnecting. What it or `onReconnect` throws is an
+  uncaught error, as in a listener.
+- A renewed token is told to the server, again if need be, so no event is lost when the first one runs out.
+- Connections that end soon after they began are reopened more and more slowly.
+- Each listener gets an event of its own, and none after it was stopped. Large events are read faster.
+
+Fixed, in signing in:
+
+- `authWithOAuth2()`: a new try in a popup ends the one before it, and a second click no longer closes
+  its own window. `signal` and `requestKey` cancel its last step too. The README says what to do when
+  the person closes the window.
+- `confirmPasswordReset()` signs out when the new password is the signed-in record's, as
+  `confirmEmailChange()` does: its tokens have ended.
+- `fields` works with every way to sign in.
+- Two clients of one server on a page share their sign-in.
+- After a superuser signs out, the next sign-in no longer waits for, or fails with, the renewal of the
+  superuser's session.
+- `authStore.record` follows changes also when `fields` leaves out the id, or the collection's name was
+  given in another case.
+
+Fixed, elsewhere:
+
+- An answer that isn't JSON, such as the page of a proxy or of a wrong address, is an error for every
+  method. It looked like an empty record. `send()` still takes any answer.
+- `getFullList({ sort: "@random" })` gives every record once: over several pages it repeated some and
+  missed others. `iterate({ sort: "@random" })` throws when there is more than one page.
+- A listener of the sign-in that throws no longer hides a `401`: it is in `error.originalError`.
+- `getFullList(undefined, options)` ignored its options, the filter too.
+- `timeout` counts the waits between tries too, and takes `Infinity`.
+- `URLSearchParams` and `Blob` bodies keep their own `Content-Type`. A header that is `undefined` is left
+  out. An object of a class may hold files, and `importRecords()` takes any iterable.
+- A `401` for a token that `beforeSend` put in doesn't sign out the stored one, and options that it
+  makes anew can still be cancelled.
+- `npx slonbase types`: fields of views can be empty, `"field:autogenerate"` is there, and some names
+  and help texts no longer make a file that doesn't compile. **Run it again.**
+- `templates.send()` keeps headers given as `Headers`, and its `queued` is a number. The `name` and
+  `enabled` of an automation may be missing, as for the jobs of hooks.
+
 ## 0.4.0
 
 Security, upgrade soon:

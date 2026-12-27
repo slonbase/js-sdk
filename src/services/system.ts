@@ -10,23 +10,23 @@ export interface HealthCheckResponse {
 
 export class HealthService extends BaseService {
   check(options?: CommonOptions): Promise<HealthCheckResponse> {
-    return this.client.send("/api/health", { method: "GET", ...options });
+    return this.api("/api/health", { method: "GET", ...options });
   }
 }
 
 export class SettingsService extends BaseService {
   getAll(options?: CommonOptions): Promise<AnyObject> {
-    return this.client.send("/api/settings", { method: "GET", ...options });
+    return this.api("/api/settings", { method: "GET", ...options });
   }
 
   /** Changes the settings that are given, and returns all of them. */
   update(body?: AnyObject | FormData, options?: CommonOptions): Promise<AnyObject> {
-    return this.client.send("/api/settings", { method: "PATCH", body, ...options });
+    return this.api("/api/settings", { method: "PATCH", body, ...options });
   }
 
   /** Checks a file storage (`storage` or `backups`) by writing, reading and deleting a file. */
   async testS3(filesystem = "storage", options?: CommonOptions): Promise<boolean> {
-    await this.client.send("/api/settings/test/s3", { method: "POST", body: { filesystem }, ...options });
+    await this.api("/api/settings/test/s3", { method: "POST", body: { filesystem }, ...options });
     return true;
   }
 
@@ -36,7 +36,7 @@ export class SettingsService extends BaseService {
     emailTemplate: string,
     options?: CommonOptions,
   ): Promise<boolean> {
-    await this.client.send("/api/settings/test/email", {
+    await this.api("/api/settings/test/email", {
       method: "POST",
       body: { email: toEmail, template: emailTemplate, collection: collectionIdOrName },
       ...options,
@@ -52,7 +52,7 @@ export class SettingsService extends BaseService {
     duration: number,
     options?: CommonOptions,
   ): Promise<{ secret: string }> {
-    return this.client.send("/api/settings/apple/generate-client-secret", {
+    return this.api("/api/settings/apple/generate-client-secret", {
       method: "POST",
       body: { clientId, teamId, keyId, privateKey, duration },
       ...options,
@@ -61,7 +61,7 @@ export class SettingsService extends BaseService {
 
   /** An email as it would be sent, with sample values. */
   previewMail(body: MailPreview, options?: CommonOptions): Promise<{ subject: string; html: string }> {
-    return this.client.send("/api/settings/mail/preview", { method: "POST", body, requestKey: null, ...options });
+    return this.api("/api/settings/mail/preview", { method: "POST", body, requestKey: null, ...options });
   }
 
   /** Which rate limits a request counts against. `audience` is `@auth` for someone signed in. */
@@ -69,7 +69,7 @@ export class SettingsService extends BaseService {
     request: { method: string; path: string; audience?: "@auth" | "@guest" },
     options?: CommonOptions,
   ): Promise<RateLimitExplanation> {
-    return this.client.send("/api/settings/rate-limits/explain", {
+    return this.api("/api/settings/rate-limits/explain", {
       method: "POST",
       body: request,
       requestKey: null,
@@ -109,21 +109,21 @@ export interface HourlyStats {
 
 export class LogService extends BaseService {
   getList(page = 1, perPage = 30, options: ListOptions = {}): Promise<ListResult<LogModel>> {
-    return this.client.send("/api/logs", { method: "GET", ...options, query: { page, perPage, ...options.query } });
+    return this.api("/api/logs", { method: "GET", ...options, query: { page, perPage, ...options.query } });
   }
 
   async getOne(id: string, options?: CommonOptions): Promise<LogModel> {
     if (!id) throw notFound(this.client.buildURL("/api/logs/"));
-    return this.client.send(`/api/logs/${encode(id)}`, { method: "GET", ...options });
+    return this.api(`/api/logs/${encode(id)}`, { method: "GET", ...options });
   }
 
   getStats(options?: LogStatsOptions): Promise<HourlyStats[]> {
-    return this.client.send("/api/logs/stats", { method: "GET", ...options });
+    return this.api("/api/logs/stats", { method: "GET", ...options });
   }
 
   /** Deletes every log entry. */
   async truncate(options?: CommonOptions): Promise<true> {
-    await this.client.send("/api/logs", { method: "DELETE", ...options });
+    await this.api("/api/logs", { method: "DELETE", ...options });
     return true;
   }
 }
@@ -136,23 +136,23 @@ export interface BackupFileInfo {
 
 export class BackupService extends BaseService {
   getFullList(options?: CommonOptions): Promise<BackupFileInfo[]> {
-    return this.client.send("/api/backups", { method: "GET", ...options });
+    return this.api("/api/backups", { method: "GET", ...options });
   }
 
   /** Makes a backup now. Without a name, the server chooses one. */
   async create(basename = "", options?: CommonOptions): Promise<boolean> {
-    await this.client.send("/api/backups", { method: "POST", body: { name: basename }, ...options });
+    await this.api("/api/backups", { method: "POST", body: { name: basename }, ...options });
     return true;
   }
 
   /** Adds a backup file, given as `{ file }`. */
   async upload(body: AnyObject | FormData, options?: CommonOptions): Promise<boolean> {
-    await this.client.send("/api/backups/upload", { method: "POST", body, ...options });
+    await this.api("/api/backups/upload", { method: "POST", body, ...options });
     return true;
   }
 
   async delete(key: string, options?: CommonOptions): Promise<boolean> {
-    await this.client.send(`/api/backups/${encode(key)}`, { method: "DELETE", ...options });
+    await this.api(`/api/backups/${encode(key)}`, { method: "DELETE", ...options });
     return true;
   }
 
@@ -164,7 +164,7 @@ export class BackupService extends BaseService {
     // (taken out, as other options go in the address)
     const { identity, ...rest } = options;
     const path = `/api/backups/${encode(key)}/restore`;
-    await this.client.send(path, withBody("POST", identity ? { identity } : undefined, rest));
+    await this.api(path, withBody("POST", identity ? { identity } : undefined, rest));
     return true;
   }
 
@@ -193,12 +193,12 @@ export interface CronJob extends AnyObject {
 
 export class CronService extends BaseService {
   getFullList(options?: CommonOptions): Promise<CronJob[]> {
-    return this.client.send("/api/crons", { method: "GET", ...options });
+    return this.api("/api/crons", { method: "GET", ...options });
   }
 
   /** Runs a job now. */
   async run(jobId: string, options?: CommonOptions): Promise<boolean> {
-    await this.client.send(`/api/crons/${encode(jobId)}`, { method: "POST", ...options });
+    await this.api(`/api/crons/${encode(jobId)}`, { method: "POST", ...options });
     return true;
   }
 }
@@ -227,11 +227,11 @@ export class SQLService extends BaseService {
   /** Runs a statement. `maxRows` is how many rows to return at most. */
   run(query: string, options: CommonOptions & { maxRows?: number } = {}): Promise<SQLResult> {
     const { maxRows, ...rest } = options;
-    return this.client.send("/api/sql", { method: "POST", body: { query, maxRows }, ...rest });
+    return this.api("/api/sql", { method: "POST", body: { query, maxRows }, ...rest });
   }
 
   /** Whether the console is on, whether it may write, and its limits. */
   getStatus(options?: CommonOptions): Promise<SQLStatus> {
-    return this.client.send("/api/sql", { method: "GET", ...options });
+    return this.api("/api/sql", { method: "GET", ...options });
   }
 }

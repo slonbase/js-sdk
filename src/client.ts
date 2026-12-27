@@ -1,8 +1,10 @@
 import { SlonbaseError } from "./errors.js";
 import {
+  checkAddress,
   checkPath,
   formatDate,
   isFormData,
+  notJSON,
   normalizeOptions,
   onAbort,
   pause,
@@ -189,7 +191,8 @@ export class Slonbase<Schema extends object = {}> {
     if (typeof window !== "undefined" && window.location?.href && !/^https?:\/\//i.test(base)) {
       base = new URL(base || "/", window.location.href).href;
     }
-    return base.replace(/\/+$/, "") + "/" + path.replace(/^\/+/, "");
+    // (with a relative base, as in a worker, a second slash of any kind would name another host)
+    return base.replace(/\/+$/, "") + "/" + path.replace(/^[/\\\t\r\n]+/, "");
   }
 
   /** @deprecated Use `buildURL()`. */
@@ -220,8 +223,12 @@ export class Slonbase<Schema extends object = {}> {
     if (this._keepAlive && !hasHeader(options.headers, "authorization")) await this._keepAlive();
 
     let request: AnyObject = { method: "GET", ...normalizeOptions(options) };
-    request.body = toRequestBody(request.body);
-    if (request.body !== undefined && request.body !== null && !isFormData(request.body)) {
+    try {
+      request.body = toRequestBody(request.body);
+    } catch (error) {
+      throw SlonbaseError.from(error);
+    }
+    if (request.body !== undefined && request.body !== null && !hasOwnType(request.body)) {
       if (!hasHeader(request.headers, "content-type")) request.headers["Content-Type"] = "application/json";
     }
     if (!hasHeader(request.headers, "accept-language")) request.headers["Accept-Language"] = this.lang;
@@ -245,7 +252,9 @@ export class Slonbase<Schema extends object = {}> {
       this.pending.set(key, controller);
     }
     const unlink = signal ? onAbort(signal, () => controller.abort(signal.reason)) : undefined;
-    request.signal = controller.signal;
+    // (`any` lets go of a request that is over; a listener would stay as long as the caller's signal)
+    const useAny = raw && signal && typeof AbortSignal.any === "function";
+    request.signal = useAny ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 
     let done = false;
     try {
@@ -255,39 +264,62 @@ export class Slonbase<Schema extends object = {}> {
         request = changed?.options ?? request;
       }
       const { query, fetch: ownFetch, ...init } = request;
+      init.signal ??= controller.signal;
       const search = query ? serializeQuery(query) : "";
       if (search) url += (url.includes("?") ? "&" : "?") + search;
       if (init.body !== null && typeof init.body === "object" && isJSONBody(init.body)) {
         init.body = JSON.stringify(init.body);
       }
 
+      // (`fetch` refuses these too, with a message that shows the token or the password)
+      for (const [name, value] of headerList(init.headers)) {
+        if (/[^\t\x20-\xff]|\x7f/.test(String(value).trim())) {
+          throw new TypeError(`The header ${name} has a character that a header can't have.`);
+        }
+      }
+      checkAddress(url);
+
       const doFetch: typeof fetch = ownFetch ?? this._options.fetch ?? fetch;
+      const until = timeout > 0 ? Date.now() + timeout : Infinity;
       const isRead = /^(get|head)$/i.test(init.method ?? "GET");
       let answer: Answer;
       for (let attempt = 0; ; attempt++) {
         if (controller.signal.aborted) throw controller.signal.reason;
-        const isLast = !isRead || attempt >= retries;
+        const isLast = !isRead || !(attempt < retries);
         let delay = FIRST_RETRY_MS * 2 ** attempt * (0.5 + Math.random() / 2);
         try {
-          answer = await fetchAnswer(doFetch, url, init, timeout, raw);
+          answer = await fetchAnswer(doFetch, url, init, timeout, until, raw);
           if (isLast || !BUSY.includes(answer.response.status)) break;
           delay = Math.max(delay, retryAfter(answer.response));
-          if (delay > MAX_RETRY_MS) break;
+          if (delay > MAX_RETRY_MS || Date.now() + delay >= until) break;
         } catch (error) {
           // (one that took too long would only add to what the server has to do)
           if (isLast || controller.signal.aborted || error instanceof TimeoutError) throw error;
+          if (Date.now() + delay >= until) throw error;
         }
         await pause(delay, controller.signal);
       }
 
       const { response } = answer;
       let { data } = answer;
+      let originalError: unknown;
       if (response.status === 401 && this.autoClear && sendsToken && this.authStore.token === token) {
-        this.authStore.clear();
+        // (`beforeSend` may have sent another one)
+        const sent = headerList(init.headers).find(([name]) => name.toLowerCase() === "authorization");
+        try {
+          if (sent?.[1] === token) this.authStore.clear();
+        } catch (error) {
+          // (a listener's: the answer still counts)
+          originalError = error;
+        }
       }
       if (this.afterSend && !raw) data = await this.afterSend(response, data, request);
       if (response.status >= 400) {
-        throw new SlonbaseError({ url: response.url || url, status: response.status, response: data });
+        throw new SlonbaseError({ url: response.url || url, status: response.status, response: data, originalError });
+      }
+      if (answer.isBroken) {
+        const originalError = new Error("The answer isn't one of slonbase's API. Is the address right?");
+        notJSON.set(answer.data, new SlonbaseError({ url: response.url || url, status: response.status, originalError }));
       }
       done = true;
       return raw ? response : data;
@@ -297,7 +329,7 @@ export class Slonbase<Schema extends object = {}> {
       throw new SlonbaseError({ url, isAbort: controller.signal.aborted, originalError: error });
     } finally {
       // (the caller's signal still ends the reading of an answer that was handed on)
-      if (!(raw && done)) unlink?.();
+      if (!(raw && done) || useAny) unlink?.();
       if (key !== null && this.pending.get(key) === controller) this.pending.delete(key);
     }
   }
@@ -322,6 +354,8 @@ class TimeoutError extends Error {}
 interface Answer {
   response: Response;
   data: any;
+  /** Whether there was an answer that is not JSON. */
+  isBroken?: boolean;
 }
 
 /** One try of a request. A `raw` answer that isn't an error is left to be read. */
@@ -330,6 +364,7 @@ async function fetchAnswer(
   url: string,
   init: AnyObject,
   timeout: number,
+  until: number,
   raw: boolean,
 ): Promise<Answer> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -342,7 +377,7 @@ async function fetchAnswer(
     timer = setTimeout(() => {
       late = new TimeoutError(`There was no answer within ${timeout} ms.`);
       controller.abort(late);
-    }, timeout);
+    }, Math.min(Math.max(until - Date.now(), 1), 2 ** 31 - 1));
     signal = controller.signal;
   }
   let isHandedOn = false;
@@ -354,12 +389,13 @@ async function fetchAnswer(
     }
     const text = await response.text();
     let data: any = {};
+    let isBroken = false;
     try {
       if (text) data = JSON.parse(text);
     } catch {
-      // not JSON: `afterSend` and the error have the response's status
+      isBroken = true;
     }
-    return { response, data };
+    return { response, data, isBroken };
   } catch (error) {
     // (some versions of `fetch` reject with an error of their own)
     throw late ?? error;
@@ -382,9 +418,19 @@ function isAuthStore(value: unknown): value is BaseAuthStore {
 }
 
 function hasHeader(headers: AnyObject | undefined, name: string): boolean {
-  if (!headers) return false;
-  if (typeof Headers !== "undefined" && headers instanceof Headers) return headers.has(name);
-  return Object.keys(headers).some((key) => key.toLowerCase() === name);
+  return headerList(headers).some(([key, value]) => key.toLowerCase() === name && value !== undefined && value !== null);
+}
+
+function headerList(headers: unknown): [name: string, value: unknown][] {
+  if (typeof Headers !== "undefined" && headers instanceof Headers) return [...headers.entries()];
+  return Array.isArray(headers) ? headers : Object.entries(headers ?? {});
+}
+
+/** Whether `fetch` itself says what kind of body it is. */
+function hasOwnType(body: unknown): boolean {
+  if (isFormData(body)) return true;
+  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) return true;
+  return typeof Blob !== "undefined" && body instanceof Blob && body.type !== "";
 }
 
 /** Whether a body is data to write as JSON, and not something `fetch` sends as it is. */
@@ -410,7 +456,8 @@ function numberText(value: number): string {
 }
 
 function filterValue(value: unknown): string {
-  if (value === null || value === undefined) return "null";
+  if (value === undefined) throw new TypeError("A filter's value is undefined. Use null to find empty ones.");
+  if (value === null) return "null";
   if (typeof value === "number") return numberText(value);
   if (typeof value === "boolean") return String(value);
   // (a longer number is a double in a filter, and loses digits, unless it is quoted)

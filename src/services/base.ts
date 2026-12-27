@@ -1,10 +1,15 @@
 import type { Slonbase } from "../client.js";
-import type { SlonbaseError } from "../errors.js";
-import { encode, notFound, withBody } from "../internal.js";
-import type { AnyObject, CommonOptions, FullListOptions, ListOptions, ListResult } from "../types.js";
+import { SlonbaseError } from "../errors.js";
+import { encode, normalizeOptions, notFound, sendStrictly, withBody } from "../internal.js";
+import type { AnyObject, CommonOptions, FullListOptions, ListOptions, ListResult, SendOptions } from "../types.js";
 
 export abstract class BaseService {
   constructor(readonly client: Slonbase<any>) {}
+
+  /** @internal */
+  protected api(path: string, options: SendOptions): Promise<any> {
+    return sendStrictly(this.client, path, options);
+  }
 }
 
 /** Listing, reading and writing, as records and collections have it. */
@@ -17,11 +22,20 @@ export abstract class CrudService<M, Create = AnyObject, Update = AnyObject> ext
   getFullList<T = M>(batch?: number, options?: ListOptions): Promise<T[]>;
   async getFullList<T = M>(batchOrOptions?: number | FullListOptions, listOptions?: ListOptions): Promise<T[]> {
     const { batch = 1000, ...options }: FullListOptions =
-      typeof batchOrOptions === "number" ? { ...listOptions, batch: batchOrOptions } : { ...batchOrOptions };
+      typeof batchOrOptions === "number" ? { ...listOptions, batch: batchOrOptions } : { ...batchOrOptions, ...listOptions };
     if (!(batch > 0)) throw new TypeError("`batch` must be more than 0.");
     const items: T[] = [];
+    // (each page would be shuffled anew, and repeat items of the others)
+    const isShuffled = /^[+-]?@random(,|$)/.test(sortOf(options).trim());
+    if (isShuffled) {
+      options.query = { ...options.query, sort: undefined };
+    }
     for await (const part of this.parts<T>(batch, options)) {
       for (const item of part) items.push(item);
+    }
+    for (let i = items.length - 1; isShuffled && i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [items[i], items[j]] = [items[j]!, items[i]!];
     }
     return items;
   }
@@ -46,19 +60,40 @@ export abstract class CrudService<M, Create = AnyObject, Update = AnyObject> ext
         // (some orders have no cursor, such as `@random`; what else is wrong fails again)
         if (cursor !== "" || (error as SlonbaseError).status !== 400) throw error;
         cursor = undefined;
+        const sort = sortOf(options);
+        // (pages could repeat and miss some of those at the same distance)
+        if (sort.includes("@nearest")) options = { ...options, query: { ...options.query, sort: `${sort},id` } };
         result = await ask();
+      }
+      if (!Array.isArray(result?.items)) throw this.unread();
+      // (without a cursor: refused just now, or unknown to the server)
+      const isShuffled = page === 1 && result.cursor == null && sortOf(options).includes("@random");
+      if (isShuffled && !isLast(result, batch) && (await ask({ query: { ...options.query, page: 2 } })).items.length) {
+        throw new TypeError(
+          "`@random` shuffles each page anew, so that pages repeat and miss records. Use getFullList() with `@random` first, or a larger `batch`.",
+        );
       }
       yield result.items;
       // (there is none from an older server, or PocketBase)
-      cursor = cursor === undefined ? undefined : result.cursor;
+      const next = cursor === undefined ? undefined : (result.cursor ?? undefined);
+      if (next && next === cursor) {
+        const originalError = new Error("The server gave the same page twice.");
+        throw new SlonbaseError({ url: this.client.buildURL(this.baseCrudPath), originalError });
+      }
+      cursor = next;
       if (cursor === "") return;
-      // (the server may give fewer at a time than asked for)
-      if (cursor === undefined && (result.items.length === 0 || result.items.length < result.perPage)) return;
+      if (cursor === undefined && isLast(result, batch)) return;
     }
   }
 
+  /** The error for an answer that isn't what the API gives. */
+  protected unread(): SlonbaseError {
+    const originalError = new Error("The answer isn't one of slonbase's API. Is the address right?");
+    return new SlonbaseError({ url: this.client.buildURL(this.baseCrudPath), originalError });
+  }
+
   getList<T = M>(page = 1, perPage = 30, options: ListOptions = {}): Promise<ListResult<T>> {
-    return this.client.send(this.baseCrudPath, {
+    return this.api(this.baseCrudPath, {
       method: "GET",
       ...options,
       query: { page, perPage, ...options.query },
@@ -74,6 +109,7 @@ export abstract class CrudService<M, Create = AnyObject, Update = AnyObject> ext
       filter,
       ...options,
     });
+    if (!Array.isArray(result?.items)) throw this.unread();
     if (result.items.length === 0) throw notFound(this.client.buildURL(this.baseCrudPath));
     return result.items[0]!;
   }
@@ -81,23 +117,32 @@ export abstract class CrudService<M, Create = AnyObject, Update = AnyObject> ext
   async getOne<T = M>(id: string, options: CommonOptions = {}): Promise<T> {
     // (without an id the address would be the list's)
     if (!id) throw notFound(this.client.buildURL(this.baseCrudPath + "/"));
-    return this.client.send(`${this.baseCrudPath}/${encode(id)}`, { method: "GET", ...options });
+    return this.api(`${this.baseCrudPath}/${encode(id)}`, { method: "GET", ...options });
   }
 
   create<T = M>(body?: Create | FormData, options?: CommonOptions): Promise<T> {
-    return this.client.send(this.baseCrudPath, { method: "POST", body, ...options });
+    return this.api(this.baseCrudPath, { method: "POST", body, ...options });
   }
 
   async update<T = M>(id: string, body?: Update | FormData, options?: CommonOptions): Promise<T> {
     if (!id) throw notFound(this.client.buildURL(this.baseCrudPath + "/"));
-    return this.client.send(`${this.baseCrudPath}/${encode(id)}`, { method: "PATCH", body, ...options });
+    return this.api(`${this.baseCrudPath}/${encode(id)}`, { method: "PATCH", body, ...options });
   }
 
   async delete(id: string, options?: CommonOptions): Promise<boolean> {
     if (!id) throw notFound(this.client.buildURL(this.baseCrudPath + "/"));
-    await this.client.send(`${this.baseCrudPath}/${encode(id)}`, { method: "DELETE", ...options });
+    await this.api(`${this.baseCrudPath}/${encode(id)}`, { method: "DELETE", ...options });
     return true;
   }
+}
+
+function sortOf(options: ListOptions): string {
+  return String(normalizeOptions(options).query.sort ?? "");
+}
+
+/** Whether there is no page after this one. (The server may give fewer at a time than asked for.) */
+function isLast({ items, perPage }: ListResult<unknown>, batch: number): boolean {
+  return items.length === 0 || items.length < (perPage || batch);
 }
 
 export { encode, notFound, withBody };

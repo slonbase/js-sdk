@@ -19,7 +19,7 @@ export function generateTypes(all: CollectionModel[], version?: string): string 
   });
   const schema = `/** Every collection, for \`new Slonbase<Schema>(url)\`. */\nexport interface Schema {\n${lines(entries)}}\n`;
   const body = [...parts, schema].join("\n");
-  const used = ["AnyObject", "FileInput", "GeoPoint", "RecordModel"].filter((name) => new RegExp(`: [^"\\n]*\\b${name}\\b`).test(body));
+  const used = ["AnyObject", "FileInput", "GeoPoint", "RecordModel"].filter((name) => new RegExp(`: [^"\\n]*\\b${name}\\b`).test(body.replace(/\/\*\*.*?\*\//g, "")));
   const imports = used.length > 0 ? `import type { ${used.join(", ")} } from "slonbase";\n\n` : "";
   return `${HEADER}${imports || "\n"}${body}`;
 }
@@ -35,13 +35,14 @@ function collectionTypes(
   // (a password and its key are never in an answer)
   const fields = c.fields.filter((f) => f.type !== "password" && !(isAuth && f.name === "tokenKey"));
 
+  const isOfView = isView(c);
   const record = [`  collectionId: string;`, `  collectionName: ${JSON.stringify(c.name)};`];
   for (const field of fields) {
     const note = [oneLine(field.help)];
     if (field.hidden) note.push("Only superusers get it.");
     const isPrivate = isAuth && field.name === "email";
     if (isPrivate) note.push("Left out for others while `emailVisibility` is off.");
-    record.push(property(field.name, readType(field), field.hidden || isPrivate, note));
+    record.push(property(field.name, readType(isOfView ? { ...field, required: false } : field, isOfView), field.hidden || isPrivate, note));
   }
   const expand = expandable(c, all, names, singles);
   if (expand.length > 0) record.push(`  /** What \`expand\` asked for. */\n  expand?: {\n${lines(expand)}  };`);
@@ -55,6 +56,7 @@ function collectionTypes(
     if (field.type === "autodate" || field.generated) continue;
     const filledIn = field.primaryKey || field.autogeneratePattern || field.autogenerate;
     create.push(property(field.name, writeType(field), !field.required || field.hidden || Boolean(filledIn)));
+    if (field.type === "text" && !field.primaryKey && filledIn) create.push(property(`${field.name}:autogenerate`, "string", true));
     if (field.type === "number") {
       for (const name of [`${field.name}+`, `${field.name}-`]) update.push(property(name, writeType(field), true));
     } else if (isMultiple(field)) {
@@ -91,10 +93,12 @@ function expandable(
       .filter((f) => f.type === "relation" && f.collectionId === c.id)
       .map((f) => {
         const isOne = singles && !isMultiple(f) && (other.indexes ?? []).some((sql) => isUniqueOn(sql, f.name));
-        return `  ${property(`${other.name}_via_${f.name}`, recordOf(other.id) + (isOne ? "" : "[]"), true)}`;
+        const name = `${other.name}_via_${f.name}`;
+        return [name, `  ${property(name, recordOf(other.id) + (isOne ? "" : "[]"), true)}`];
       }),
   );
-  return [...own, ...back];
+  const taken = new Set(c.fields.filter((f) => f.type === "relation").map((f) => f.name));
+  return [...own, ...back.filter(([name]) => !taken.has(name!)).map(([, text]) => text!)];
 }
 
 function isUpTo283(version = ""): boolean {
@@ -114,7 +118,7 @@ function isUniqueOn(sql: string, field: string): boolean {
 }
 
 /** The type of a field in an answer, where an empty one is never left out. */
-function readType(field: CollectionField): string {
+function readType(field: CollectionField, isOfView = false): string {
   if (isMultiple(field)) return list(itemType(field));
   switch (field.type) {
     case "number":
@@ -125,7 +129,7 @@ function readType(field: CollectionField): string {
     case "json":
       return "any";
     case "geoPoint":
-      return "GeoPoint";
+      return isOfView ? "GeoPoint | null" : "GeoPoint";
     case "geography":
       return orNull("AnyObject", field);
     case "vector":

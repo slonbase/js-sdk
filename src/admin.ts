@@ -1,6 +1,6 @@
 // `slonbase/admin`: what superusers and servers manage, apart from the collections and records.
 import type { Slonbase } from "./client.js";
-import { encode } from "./internal.js";
+import { encode, normalizeOptions, sendStrictly } from "./internal.js";
 import type { AnyObject, SendOptions } from "./types.js";
 
 /**
@@ -43,7 +43,7 @@ abstract class AdminService {
 
   /** (Requests here never cancel each other: two emails sent at once are both meant.) */
   protected request<T = any>(method: string, path: string, body?: unknown, options?: SendOptions): Promise<T> {
-    return this.client.send(path, { method, body, requestKey: null, ...options });
+    return sendStrictly(this.client, path, { method, body, requestKey: null, ...options });
   }
 }
 
@@ -194,7 +194,7 @@ export class TeamService extends AdminService {
     if (!role) throw new TypeError("A role is needed.");
     const body = { email, password, passwordConfirm: password };
     // (an older server doesn't read the role, and makes an owner)
-    const { version } = await this.request("GET", "/api/system/status", undefined, options);
+    const { version } = await this.request("GET", "/api/system/status", undefined, { ...options, fields: undefined, query: undefined });
     const [major = 0, minor = 0, patch = 0] = String(version).split(/\D+/).map(Number);
     if (major < 2 || (major === 2 && (minor < 8 || (minor === 8 && patch < 3)))) {
       throw new Error(`Adding a member with a role needs slonbase 2.8.3 or later: the server has ${version}.`);
@@ -280,10 +280,11 @@ export interface AutomationBody {
 
 export interface Automation extends AnyObject {
   id: string;
-  name: string;
+  /** (Jobs of hooks and of the server have none, and no `enabled`.) */
+  name?: string;
   /** `user` for those made here or in the dashboard. */
   kind: string;
-  enabled: boolean;
+  enabled?: boolean;
   expression: string;
   /** When it runs, in words. */
   description: string;
@@ -406,9 +407,9 @@ export class TemplateService extends AdminService {
     id: string,
     body: { to: string | string[]; data?: AnyObject },
     options: TemplateSendOptions = {},
-  ): Promise<{ id: string; queued: boolean; duplicate: boolean }> {
+  ): Promise<{ id: string; /** How many emails. */ queued: number; duplicate: boolean }> {
     const { idempotencyKey, ...rest } = options;
-    const headers = { ...rest.headers, ...(idempotencyKey && { "Idempotency-Key": idempotencyKey }) };
+    const headers = { ...normalizeOptions(rest).headers, ...(idempotencyKey && { "Idempotency-Key": idempotencyKey }) };
     return this.request("POST", `${at("/api/templates", id)}/send`, body, { ...rest, headers });
   }
 }

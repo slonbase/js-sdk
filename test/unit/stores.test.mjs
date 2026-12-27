@@ -56,7 +56,18 @@ test("cookies there and back", () => {
   assert.ok(small.length < 4096);
   assert.doesNotMatch(small, /HttpOnly/);
   store.clear();
-  assert.match(store.exportToCookie(), /1970/);
+  // (an empty one stays, and hides PocketBase's, which would sign in again)
+  const empty = store.exportToCookie();
+  assert.match(empty, /; Max-Age=34560000;/);
+  // (one of the app's own is deleted, and so is ours when it is asked for)
+  for (const gone of [store.exportToCookie({}, "mine"), store.exportToCookie({ expires: new Date(0) })]) {
+    assert.match(gone, /Expires=Thu, 01 Jan 1970/);
+    assert.doesNotMatch(gone, /Max-Age/);
+  }
+  other.loadFromCookie(`pb_auth=${encodeURIComponent(JSON.stringify({ token: jwt(), model: user }))}; ${empty.split(";")[0]}`);
+  assert.equal(other.token, "");
+  store.save(token({ exp: 1e300 }));
+  assert.doesNotMatch(store.exportToCookie(), /Expires/);
   assert.throws(() => store.exportToCookie({ path: "/; Domain=evil.test" }), TypeError);
 });
 
@@ -136,11 +147,86 @@ test("asynchronous storage", async () => {
   assert.deepEqual(saved, [], "what was read isn't written back");
   store.save("a.b.c");
   store.clear();
-  await new Promise((r) => setTimeout(r, 40));
+  for (let i = 0; i < 200 && saved.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(saved, ['{"token":"a.b.c","record":null}', ""]);
   // a sign-in made meanwhile wins
   const late = new AsyncAuthStore({ save: async () => {}, initial: new Promise((r) => setTimeout(r, 5, '{"token":"old"}')) });
   late.save("new");
   await late.ready;
   assert.equal(late.token, "new");
+});
+
+test("a listener that throws keeps nobody from signing out", async () => {
+  const saved = [];
+  const store = new AsyncAuthStore({ save: async (text) => void saved.push(text) });
+  store.save(jwt(), user);
+  const told = [];
+  store.onChange(() => { throw new Error("a bug"); });
+  store.onChange((t) => told.push(t));
+  assert.throws(() => store.clear(), /a bug/);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(saved.at(-1), "");
+  assert.deepEqual(told, [""]);
+});
+
+test("two clients of a server on one page", () => {
+  browser();
+  const [one, two] = [new Slonbase("https://app.test"), new Slonbase("https://app.test")];
+  const other = new Slonbase("https://other.test");
+  const seen = [];
+  two.authStore.onChange((t) => seen.push(t));
+  other.authStore.onChange((t) => seen.push(t));
+  one.authStore.save(jwt(), user);
+  assert.deepEqual(two.authStore.record, user);
+  one.authStore.clear();
+  assert.equal(two.authStore.token, "");
+  assert.deepEqual(seen, [jwt(), ""]);
+  // a storage that is full doesn't sign the other one out
+  window.localStorage.setItem = () => { throw new Error("full"); };
+  one.authStore.save("sb_new");
+  assert.equal(two.authStore.token, "sb_new");
+  assert.deepEqual(seen, [jwt(), "", "sb_new"]);
+  // only the record is another one
+  one.authStore.save("sb_new", user);
+  one.authStore.save("sb_new", { ...user });
+  assert.deepEqual(seen, [jwt(), "", "sb_new", "sb_new"]);
+});
+
+test("a listener that signs out while the clients of a page are told", () => {
+  const { localStorage } = browser();
+  const stores = [1, 2, 3].map(() => new Slonbase("https://app.test").authStore);
+  stores[1].onChange((token) => { if (token) stores[1].clear(); });
+  stores[0].save(jwt(), user);
+  assert.deepEqual(stores.map((store) => store.token), ["", "", ""]);
+  assert.equal(localStorage.length ?? 0, 0);
+});
+
+test("a listener of another client that throws", async () => {
+  browser();
+  const [one, two, three] = [1, 2, 3].map(() => new Slonbase("https://app.test"));
+  one.authStore.save(jwt(), user);
+  two.authStore.onChange(() => { throw new Error("a bug"); });
+  const errors = [];
+  const listeners = process.listeners("uncaughtException");
+  process.removeAllListeners("uncaughtException");
+  process.on("uncaughtException", (error) => errors.push(error.message));
+  try {
+    one.authStore.clear();
+    await new Promise((r) => setTimeout(r, 10));
+  } finally {
+    process.removeAllListeners("uncaughtException");
+    for (const listener of listeners) process.on("uncaughtException", listener);
+  }
+  assert.deepEqual(errors, ["a bug"]);
+  assert.equal(three.authStore.token, "");
+});
+
+test("a full storage doesn't bring back who was signed in before", () => {
+  const { map } = browser();
+  const store = new LocalAuthStore();
+  store.save(jwt(), user);
+  window.localStorage.setItem = () => { throw new Error("full"); };
+  store.save("other");
+  assert.equal(map.size, 0);
+  assert.equal(new LocalAuthStore().token, "");
 });

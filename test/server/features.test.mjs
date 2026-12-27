@@ -25,7 +25,9 @@ test("going through every record while others change them", async (t) => {
   }
   assert.deepEqual(seen, Array.from({ length: 25 }, (_, n) => n));
   assert.equal((await feed.getFullList({ batch: 7 })).length, 20);
-  assert.equal((await feed.getFullList({ batch: 7, sort: "@random" })).length, 20);
+  const random = await feed.getFullList({ batch: 7, sort: "@random" });
+  assert.deepEqual([random.length, new Set(random.map(({ id }) => id)).size], [20, 20]);
+  await assert.rejects(feed.iterate({ batch: 7, sort: "@random" }).next(), TypeError);
   await assert.rejects(feed.getFullList({ filter: "nope = 1" }), { status: 400 });
 
   const page = await feed.getList(1, 15, { cursor: "", sort: "n" });
@@ -245,4 +247,38 @@ test("topics", async () => {
   await room.unsubscribe();
   assert.equal(sb.realtime.isConnected, false);
   sb.realtime.unsubscribe();
+});
+
+test("what a sign-in leaves", async (t) => {
+  const name = await collection(t, "users", [{ name: "title", type: "text" }], { type: "auth" });
+  const password = "a-strong-password";
+  const { id } = await root.collection(name).create({ email: "a@x.test", password, passwordConfirm: password });
+  const sb = client();
+  const users = sb.collection(name.toUpperCase());
+  await users.authWithPassword("a@x.test", password, { fields: "record.email" });
+  assert.equal(sb.authStore.isValid, true);
+  await users.authRefresh({ fields: "record.id,record.collectionId,record.collectionName" });
+  await users.update(id, { title: "new" });
+  assert.equal(sb.authStore.record.title, "new");
+  const renewal = users.authRefresh();
+  sb.authStore.clear();
+  await renewal;
+  assert.equal(sb.authStore.token, "", "a sign-out stands");
+});
+
+test("a new token while listening", async (t) => {
+  const name = await collection(t, "users", [], { type: "auth" });
+  const posts = await collection(t, "posts", [{ name: "title", type: "text" }], { listRule: "@request.auth.id != ''" });
+  const password = "a-strong-password";
+  await root.collection(name).create({ email: "a@x.test", password, passwordConfirm: password });
+  const sb = client();
+  await sb.collection(name).authWithPassword("a@x.test", password);
+  const seen = [];
+  await sb.collection(posts).subscribe("*", (e) => seen.push(e.record.title));
+  const { clientId } = sb.realtime;
+  await sb.collection(name).authRefresh();
+  await root.collection(posts).create({ title: "a" });
+  await eventually(() => seen.length === 1);
+  assert.equal(sb.realtime.clientId, clientId);
+  await sb.realtime.unsubscribe();
 });

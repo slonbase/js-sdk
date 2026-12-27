@@ -1,5 +1,6 @@
 // Helpers the services share. Nothing here is part of the public API.
-import { SlonbaseError } from "./errors.js";
+import type { Slonbase } from "./client.js";
+import { CREDENTIALS, readAddress, SlonbaseError } from "./errors.js";
 import type { AnyObject, SendOptions } from "./types.js";
 
 /** The options that belong to `fetch` or to the SDK; any other one is a query parameter. */
@@ -24,7 +25,7 @@ export function normalizeOptions(options: SendOptions): SendOptions & { headers:
   if (typeof Headers !== "undefined" && given instanceof Headers) {
     given.forEach((value, name) => (headers[name] = value));
   } else {
-    Object.assign(headers, given);
+    for (const [name, value] of Object.entries(given ?? {})) if (value !== undefined && value !== null) headers[name] = value;
   }
   return { ...known, headers, query };
 }
@@ -43,7 +44,7 @@ export function serializeQuery(query: AnyObject): string {
     for (const item of Array.isArray(value) ? value : [value]) {
       if (item === null || item === undefined) continue;
       const text = item instanceof Date ? formatDate(item) : typeof item === "object" ? JSON.stringify(item) : String(item);
-      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(text)}`);
+      parts.push(`${encode(key)}=${encode(text)}`);
     }
   }
   return parts.join("&");
@@ -94,7 +95,8 @@ export function hasFiles(value: unknown): boolean {
  * in it as JSON, so that numbers, lists and `null` arrive as they are.
  */
 export function toRequestBody(body: unknown): unknown {
-  if (!isPlainObject(body) || !Object.values(body).some(hasFiles)) return body;
+  if (body === null || typeof body !== "object" || Array.isArray(body) || ArrayBuffer.isView(body)) return body;
+  if (isFormData(body) || isFile(body) || !Object.values(body).some(hasFiles)) return body;
   const form = new FormData();
   const plain: AnyObject = {};
   for (const [key, value] of Object.entries(body)) {
@@ -118,7 +120,49 @@ export function onAbort(signal: AbortSignal, listener: () => void): () => void {
   return () => signal.removeEventListener("abort", listener);
 }
 
-export const encode = encodeURIComponent;
+/**
+ * Runs a function of the app's. What it throws is an uncaught error of the app's, and stops
+ * nothing here.
+ */
+export function loudly(run: () => void): void {
+  try {
+    run();
+  } catch (error) {
+    queueMicrotask(() => {
+      throw error;
+    });
+  }
+}
+
+/** (`encodeURIComponent` throws for half of a surrogate pair: like `fetch`, this makes it U+FFFD.) */
+export const encode = (value: string): string => encodeURIComponent(String(value).replace(/\p{Surrogate}/gu, "\ufffd"));
+
+/** Answers with a good status that aren't JSON, which `send()` takes for `{}`, and the error for them. */
+export const notJSON = new WeakMap<object, SlonbaseError>();
+
+/**
+ * `send()` for the SDK's own methods. The page of a proxy, or of a wrong address, must not pass for
+ * their success.
+ */
+export async function sendStrictly(client: Pick<Slonbase<any>, "send">, path: string, options: SendOptions): Promise<any> {
+  const data = await client.send(path, options);
+  const error = typeof data === "object" && data !== null ? notJSON.get(data) : undefined;
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Refuses an address that `fetch` would refuse too, but with a message that shows it, and any
+ * password in it.
+ */
+export function checkAddress(url: string): void {
+  const address = readAddress(url);
+  if (address === null) throw new TypeError("The server's address isn't a valid one.");
+  // (React Native's `URL` takes one with a password for a path)
+  if (CREDENTIALS.test(url) || CREDENTIALS.test(address)) {
+    throw new TypeError("The server's address can't have a user name or password.");
+  }
+}
 
 /**
  * Refuses a path with a `.` or `..` in it. Encoding leaves them as they are, and `fetch` takes

@@ -32,7 +32,7 @@ export class FileService extends BaseService {
 
   /** A token that opens protected files for a few minutes: pass it as `token` to `getURL`. */
   async getToken(options?: CommonOptions): Promise<string> {
-    const result = await this.client.send("/api/files/token", { method: "POST", ...options });
+    const result = await this.api("/api/files/token", { method: "POST", ...options });
     return result?.token ?? "";
   }
 }

@@ -135,6 +135,18 @@ sb.authStore.clear(); // sign out
 await users.revokeTokens(sb.authStore.record.id); // or on every device
 ```
 
+A new password ends every token of a record. After you change the password of who is signed in, sign
+in again.
+
+A browser doesn't say when the person closes the sign-in window: until the next try, `authWithOAuth2()`
+stays pending. Leave the button usable, or give the sign-in a `requestKey` and offer a button that
+cancels it:
+
+```js
+users.authWithOAuth2({ provider: "google", requestKey: "sign-in" });
+cancelButton.onclick = () => sb.cancelRequest("sign-in"); // it rejects with `isAbort`
+```
+
 Browsers keep the sign-in in local storage, one for each server. For another place, pass a store:
 
 ```js
@@ -146,6 +158,7 @@ const authStore = new AsyncAuthStore({
   initial: AsyncStorage.getItem("slonbase_auth"),
 });
 const sb = new Slonbase("https://app.example.com", { authStore });
+await authStore.ready; // before this, requests are sent as nobody
 ```
 
 On a server, **make a client for each request**, so that one user's sign-in is never another's.
@@ -198,7 +211,7 @@ search box. Give both `{ requestKey: null }` to run them side by side, or turn i
 
 A read is tried up to two times again when the network fails or the server is busy (status `429`,
 `502`, `503` or `504`), after the time the server asks for or a short one. Writes are never sent
-twice. There is no time limit unless you set one:
+twice. There is no time limit unless you set one, for all tries together:
 
 ```js
 const sb = new Slonbase("https://app.example.com", { timeout: 10_000, retries: 0 });
@@ -306,7 +319,7 @@ exported. What differs:
   passwords work.
 - An app that already used PocketBase's SDK with slonbase keeps its users signed in with
   `new Slonbase(url, new LocalAuthStore("pocketbase_auth"))`.
-- Cookies are named `slonbase_auth`; `pb_auth` is still read.
+- Cookies are named `slonbase_auth`; `pb_auth` is read when there is none, until someone signs in or out.
 
 The server's side is in the
 [migration guide](https://slonbase.com/docs/migrating-from-pocketbase/).

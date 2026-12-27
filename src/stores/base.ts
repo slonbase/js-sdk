@@ -21,6 +21,8 @@ export const DEFAULT_KEY = "slonbase_auth";
 const POCKETBASE_COOKIE = "pb_auth";
 /** The most a browser keeps in a cookie. */
 const MAX_COOKIE_BYTES = 4096;
+/** The longest that browsers keep one. */
+const EMPTY_COOKIE_SECONDS = 400 * 86_400;
 
 /** Who is signed in, kept in memory. The other stores also save it somewhere. */
 export class BaseAuthStore {
@@ -100,14 +102,19 @@ export class BaseAuthStore {
    * its id, email and other basics.
    */
   exportToCookie(options: CookieOptions = {}, key: string = DEFAULT_KEY): string {
-    const exp = getTokenPayload(this.token).exp;
+    // (a token's end can be any number: a date has a limit)
+    const end = new Date(Number(getTokenPayload(this.token).exp ?? NaN) * 1000);
     const settings: CookieOptions = {
       secure: true,
       sameSite: true,
       httpOnly: true,
       path: "/",
-      // (an empty store writes a cookie that is already over, which deletes it)
-      ...(this.token ? (typeof exp === "number" ? { expires: new Date(exp * 1000) } : {}) : { expires: new Date(0) }),
+      ...(this.token
+        ? !Number.isNaN(end.getTime()) && { expires: end }
+        : // (an empty one of ours stays: without it, `pb_auth` would be read again, and undo the sign-out)
+          key === DEFAULT_KEY && !options.expires
+          ? { maxAge: EMPTY_COOKIE_SECONDS }
+          : { expires: new Date(0) }),
       ...options,
     };
     const { token, record } = this;
@@ -135,8 +142,19 @@ export class BaseAuthStore {
     return `${this.constructor.name} <${who}>`;
   }
 
+  /** Tells every listener, also when one throws; the first error is thrown in the end. */
   protected triggerChange(): void {
-    for (const listener of [...this.listeners]) listener(this.token, this.record);
+    const errors: unknown[] = [];
+    for (const listener of [...this.listeners]) {
+      // (another one may have stopped it just now)
+      if (!this.listeners.has(listener)) continue;
+      try {
+        listener(this.token, this.record);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 0) throw errors[0];
   }
 }
 
