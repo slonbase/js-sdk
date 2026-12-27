@@ -252,6 +252,27 @@ test("a server that ends each stream is asked less and less often", async () => 
   await late.sb.realtime.unsubscribe();
 });
 
+test("a token that is renewed while a subscription is on its way", async () => {
+  const sentAs = [];
+  let sb;
+  const first = token({ id: "u1", exp: inAnHour() });
+  const second = token({ id: "u1", exp: inAnHour() + 1 });
+  const server = live({ post: async (n) => {
+    sentAs.push(sb.authStore.token);
+    if (n === 1) sb.authStore.save(second);
+    await pause(10);
+    return {};
+  } });
+  sb = server.sb;
+  sb.authStore.save(first);
+  await sb.realtime.subscribe("a", () => {});
+  await until(() => sentAs.length === 2);
+  await pause(50);
+  assert.deepEqual(sentAs, [first, second]);
+  assert.equal(server.streams.length, 1);
+  await sb.realtime.unsubscribe();
+});
+
 test("large events", () => {
   let size = 0;
   const parse = eventParser((_, data) => (size += data.length));

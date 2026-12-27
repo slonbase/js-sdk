@@ -98,6 +98,10 @@ test("errors don't show secrets", async () => {
   const { sb: other } = mocked(() => json(404, {}));
   const file = await failure(other.files.download({ id: "r", collectionId: "c" }, "a.txt", { token: SECRET, thumb: "1x1" }));
   assert.match(file.url, /\?token=\*\*\*&thumb=1x1$/);
+  sb.baseURL = "/";
+  const relative = await failure(sb.files.download({ id: "r", collectionId: "c" }, "a.txt", { token: SECRET }));
+  assert.match(relative.message, /token=\*\*\*$/);
+  assert.ok(!JSON.stringify(relative).includes(SECRET));
   for (const error of [bad, address, file]) {
     const shown = [error.message, error.stack, error.url, JSON.stringify(error), String(error.originalError)].join();
     assert.ok(!shown.includes(SECRET), shown);
@@ -193,6 +197,8 @@ test("random and nearest orders give each record once", async () => {
   assert.deepEqual([...ids].sort((a, b) => a - b), Array.from({ length: 50 }, (_, id) => id));
   assert.notDeepEqual(ids, Array.from({ length: 50 }, (_, id) => id));
   assert.ok(requests.every(({ url }) => !url.includes("sort")));
+  for (const sort of ["-@random", " @random,id"]) assert.equal((await posts.getFullList({ batch: 10, sort })).length, 50);
+  await assert.rejects(posts.getFullList({ batch: 10, sort: "id,@random" }), /@random/);
   await assert.rejects(posts.iterate({ batch: 10, sort: "@random" }).next(), /@random/);
   let count = 0;
   for await (const _ of posts.iterate({ batch: 50, sort: "@random" })) count++;

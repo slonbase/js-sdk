@@ -26,7 +26,7 @@ export abstract class CrudService<M, Create = AnyObject, Update = AnyObject> ext
     if (!(batch > 0)) throw new TypeError("`batch` must be more than 0.");
     const items: T[] = [];
     // (each page would be shuffled anew, and repeat items of the others)
-    const isShuffled = sortOf(options) === "@random";
+    const isShuffled = /^[+-]?@random(,|$)/.test(sortOf(options).trim());
     if (isShuffled) {
       options.query = { ...options.query, sort: undefined };
     }
@@ -66,7 +66,7 @@ export abstract class CrudService<M, Create = AnyObject, Update = AnyObject> ext
         result = await ask();
         if (sort.includes("@random") && !isLast(result, batch) && (await ask({ query: { ...options.query, page: 2 } })).items.length) {
           throw new TypeError(
-            "`@random` shuffles each page anew, so that pages repeat and miss records. Use getFullList(), or a larger `batch`.",
+            "`@random` shuffles each page anew, so that pages repeat and miss records. Use getFullList() with `@random` first, or a larger `batch`.",
           );
         }
       }

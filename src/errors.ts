@@ -33,10 +33,10 @@ export class SlonbaseError extends Error {
 
   constructor(init: SlonbaseErrorInit = {}) {
     const response = init.response ?? {};
-    super(describe(init, response));
-    this.name = "SlonbaseError";
     // (errors end up in logs: no password of the address, and no file token)
-    this.url = (init.url ?? "").replace(/^(https?:\/\/)[^/?#]*@/i, "$1").replace(/([?&]token=)[^&#]+/g, "$1***");
+    super(hidden(describe(init, response)));
+    this.name = "SlonbaseError";
+    this.url = hidden((init.url ?? "").replace(/^(https?:\/\/)[^/?#]*@/i, "$1"));
     this.status = init.status ?? 0;
     this.response = response;
     this.isAbort = init.isAbort ?? false;
@@ -78,6 +78,11 @@ export class SlonbaseError extends Error {
       isAbort: this.isAbort,
     };
   }
+}
+
+/** A text without the file tokens of the addresses in it. */
+function hidden(text: string): string {
+  return text.replace(/([?&]token=)[^&#\s'"]+/g, "$1***");
 }
 
 function describe(init: SlonbaseErrorInit, response: AnyObject): string {

@@ -360,7 +360,8 @@ export class RealtimeService extends BaseService {
     this.unwatchAuth = this.client.authStore.onChange((token) => {
       const stream = this.stream;
       if (whoIs(token) === this.identity) {
-        if (stream && stream.sentAs !== null && stream.sentAs !== token) void this.sync(false);
+        // (also while a request with the old one is on its way: this one waits for its turn)
+        if (stream && stream.sentAs !== token) void this.sync(false);
         return;
       }
       this.identity = whoIs(token);

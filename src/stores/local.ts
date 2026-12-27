@@ -1,3 +1,4 @@
+import { loudly } from "../internal.js";
 import { BaseAuthStore, DEFAULT_KEY, parseAuth, type AuthRecord } from "./base.js";
 
 /** The stores of this page. (Each is kept by its `storage` listener anyway.) */
@@ -67,13 +68,20 @@ export class LocalAuthStore extends BaseAuthStore {
 
   private tellOthers(): void {
     if (!this.storage) return;
+    const { baseToken, baseRecord } = this;
     for (const store of onThisPage) {
-      if (store !== this && store.storage === this.storage && store.storageKey === this.storageKey && store.read()) store.triggerChange();
+      if (store === this || store.storage !== this.storage || store.storageKey !== this.storageKey) continue;
+      // (not read from the storage, which may be full or blocked)
+      const changed = store.baseToken !== baseToken;
+      store.baseToken = baseToken;
+      store.baseRecord = baseRecord;
+      // (what its listeners throw is not the error of who signs in here)
+      if (changed) loudly(() => store.triggerChange());
     }
   }
 
-  /** Takes over what the storage has. Returns whether it is another token. */
-  private read(): boolean {
+  /** Takes over what the storage has. */
+  private read(): void {
     let raw: string | null = null;
     try {
       raw = this.storage!.getItem(this.storageKey);
@@ -81,10 +89,8 @@ export class LocalAuthStore extends BaseAuthStore {
       // see save()
     }
     const { token, record } = parseAuth(raw);
-    const changed = token !== this.baseToken;
     this.baseToken = token;
     this.baseRecord = record;
-    return changed;
   }
 }
 

@@ -109,8 +109,12 @@ export class BaseAuthStore {
       sameSite: true,
       httpOnly: true,
       path: "/",
-      // (an empty one stays too: without it, `pb_auth` would be read again, and undo the sign-out)
-      ...(this.token ? (Number.isNaN(end.getTime()) ? {} : { expires: end }) : { maxAge: EMPTY_COOKIE_SECONDS }),
+      ...(this.token
+        ? !Number.isNaN(end.getTime()) && { expires: end }
+        : // (an empty one of ours stays: without it, `pb_auth` would be read again, and undo the sign-out)
+          key === DEFAULT_KEY && !options.expires
+          ? { maxAge: EMPTY_COOKIE_SECONDS }
+          : { expires: new Date(0) }),
       ...options,
     };
     const { token, record } = this;

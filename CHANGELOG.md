@@ -19,7 +19,7 @@ Security, upgrade soon:
 - In a worker with a relative address, a path that starts with a backslash or a tab can't lead to
   another host.
 - Errors no longer show a token with a line break in it, a password in the server's address, or a file
-  token in `error.url`.
+  token.
 
 Fixed, in realtime:
 
